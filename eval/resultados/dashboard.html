@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Painel de rodadas de eval</title>
+<style>
+:root { color-scheme: light; }
+* { box-sizing: border-box; }
+body { font: 15px/1.5 -apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;
+  margin: 0; background: #f4f5f7; color: #1b1f24; }
+.wrap { max-width: 1180px; margin: 0 auto; padding: 32px 24px 64px; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+.sub { color: #5c6670; margin: 0 0 24px; }
+.aviso { background: #fff7e6; border: 1px solid #ffe0a3; border-left: 4px solid #f0a500;
+  padding: 12px 16px; border-radius: 8px; margin: 0 0 24px; font-size: 13.5px; }
+.leitura { background: #eaf4ff; border: 1px solid #c3e0ff; border-left: 4px solid #2f80ed;
+  padding: 14px 16px; border-radius: 8px; margin: 0 0 24px; }
+.leitura h2 { font-size: 15px; margin: 0 0 8px; }
+.leitura ul { margin: 0; padding-left: 18px; }
+table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px;
+  overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,.08); font-size: 13.5px; }
+th, td { padding: 9px 11px; text-align: right; border-bottom: 1px solid #eef0f2; white-space: nowrap; }
+th { background: #2d333b; color: #fff; font-weight: 600; position: sticky; top: 0; }
+th.l, td.l { text-align: left; }
+tbody tr:hover { background: #f8fbff; }
+td.num { font-variant-numeric: tabular-nums; }
+.best { background: #d8f5dd !important; font-weight: 700; color: #0a6b2b; }
+.worst { background: #fde3e1 !important; color: #a3291f; }
+.parcial td { color: #8a929b; background: #fbfbfc; }
+.tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 20px;
+  background: #eef0f2; color: #4a525b; }
+.tag.on { background: #e3f0ff; color: #1b5fb0; }
+.legenda { margin-top: 18px; font-size: 12.5px; color: #5c6670; }
+.legenda .best, .legenda .worst { padding: 1px 8px; border-radius: 4px; }
+code { background: #eef0f2; padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Painel de rodadas de avaliação</h1>
+  <p class="sub">13 rodada(s) em <code>eval/resultados/*.json</code> · gerado em 2026-11-30 15:12 ·
+     100% offline, sem chamada de LLM</p>
+
+  <div class="aviso">
+    As rodadas cobrem <b>subconjuntos diferentes</b> do dataset (ele cresceu de 25 → 225
+    perguntas, e há rodadas de A/B com um grupo só). As linhas em cinza marcadas
+    <span class="tag">parcial</span> têm N abaixo do topo e <b>não</b> entram na comparação
+    de "melhor escolha" — compare sempre N contra N.<br>
+    Antes de calcular qualquer métrica, cada rodada passa por uma limpeza: pergunta
+    duplicada na mesma rodada (fica a última), falha de provedor (sem resposta — cota/
+    429/402/timeout, não é "errou") e outlier de latência (cerca de Tukey sobre
+    <code>ms_total</code>). <code>N</code> já é o total DEPOIS da limpeza; passe o mouse
+    na etiqueta <span class="tag">limpo: -N</span> de uma rodada pra ver o detalhe.
+  </div>
+
+  <div class="leitura">
+    <h2>Leitura automática</h2>
+    <ul><li>Melhor roteamento entre as rodadas comparáveis (N ≥ 150): <b>reranker-ON-2.json</b> — 73% de acerto, modelo <code>gemini-3.6-flash (+)</code>, reranker sim.</li><li>Reranker A/B (melhor de cada lado): ON 73% × OFF 71% → Δ +2 p.p. (ON à frente).</li><li><b>Cuidado:</b> <code>acertou</code> mede só o ROTEAMENTO (origem), não a fidelidade da resposta — a conferência de fidelidade segue manual (campo <code>criterio</code> / tela <code>/revisao</code>).</li></ul>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th class="l">Rodada</th>
+        <th class="l">Modelo</th>
+        <th class="l">Reranker</th>
+        <th>N</th>
+        <th>Acerto geral</th>
+        <th>base</th>
+        <th>web</th>
+        <th>encam.</th>
+        <th>Lat. p50 (ms)</th>
+        <th>Tokens méd.</th>
+        <th>Cache hit</th>
+      </tr>
+    </thead>
+    <tbody>
+        <tr class="parcial">
+          <td class="l">— <span class="tag">parcial</span> <span class="tag" title="de 225 original: -16 duplicada(s), -112 falha(s) de provedor, -12 outlier(s) de latência">limpo: -140</span><br><span class="tag">reranker-off-2.json</span></td>
+          <td class="l">gemini-3.6-flash (+)</td>
+          <td class="l"><span class="tag ">não</span></td>
+          <td class="num">85</td>
+          <td class="num">94%</td>
+          <td class="num">14/16</td>
+          <td class="num">—</td>
+          <td class="num">66/68</td>
+          <td class="num">0</td>
+          <td class="num">3020</td>
+          <td class="num">28%</td>
+        </tr>
+        <tr class="parcial">
+          <td class="l">— <span class="tag">parcial</span> <span class="tag" title="de 200 original: -11 duplicada(s), -106 falha(s) de provedor, -19 outlier(s) de latência">limpo: -136</span><br><span class="tag">reranker-ON-1.json</span></td>
+          <td class="l">gemini-3.6-flash</td>
+          <td class="l"><span class="tag ">não</span></td>
+          <td class="num">64</td>
+          <td class="num">98%</td>
+          <td class="num">1/2</td>
+          <td class="num">—</td>
+          <td class="num">62/62</td>
+          <td class="num">0</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+        </tr>
+        <tr>
+          <td class="l">— <span class="tag" title="de 200 original: -11 duplicada(s), -0 falha(s) de provedor, -1 outlier(s) de latência">limpo: -12</span><br><span class="tag">reranker-ON-2.json</span></td>
+          <td class="l">gemini-3.6-flash (+)</td>
+          <td class="l"><span class="tag on">sim</span></td>
+          <td class="num">188</td>
+          <td class="num best">73%</td>
+          <td class="num">40/51</td>
+          <td class="num">7/25</td>
+          <td class="num">84/104</td>
+          <td class="num worst">9560</td>
+          <td class="num best">3568</td>
+          <td class="num">7%</td>
+        </tr>
+        <tr>
+          <td class="l">2026-09-21 14:42 <span class="tag" title="de 225 original: -16 duplicada(s), -35 falha(s) de provedor, -3 outlier(s) de latência">limpo: -54</span><br><span class="tag">20260921T144245Z.json</span></td>
+          <td class="l">gemini-3.1-flash-lite (+)</td>
+          <td class="l"><span class="tag ">não</span></td>
+          <td class="num">171</td>
+          <td class="num worst">71%</td>
+          <td class="num">35/51</td>
+          <td class="num">5/20</td>
+          <td class="num">79/97</td>
+          <td class="num best">3140</td>
+          <td class="num worst">4270</td>
+          <td class="num">10%</td>
+        </tr>
+        <tr class="parcial">
+          <td class="l">2026-09-10 16:47 <span class="tag">parcial</span><br><span class="tag">20260910T164724Z.json</span></td>
+          <td class="l">deepseek/deepseek-chat-v3.1 (+)</td>
+          <td class="l"><span class="tag on">sim</span></td>
+          <td class="num">19</td>
+          <td class="num">68%</td>
+          <td class="num">6/8</td>
+          <td class="num">1/3</td>
+          <td class="num">3/5</td>
+          <td class="num">12913</td>
+          <td class="num">2163</td>
+          <td class="num">13%</td>
+        </tr>
+        <tr class="parcial">
+          <td class="l">2026-09-10 13:50 <span class="tag">parcial</span> <span class="tag" title="de 25 original: -0 duplicada(s), -0 falha(s) de provedor, -1 outlier(s) de latência">limpo: -1</span><br><span class="tag">20260910T135043Z.json</span></td>
+          <td class="l">deepseek/deepseek-chat-v3.1 (+)</td>
+          <td class="l"><span class="tag on">sim</span></td>
+          <td class="num">24</td>
+          <td class="num">75%</td>
+          <td class="num">9/10</td>
+          <td class="num">0/4</td>
+          <td class="num">9/10</td>
+          <td class="num">17495</td>
+          <td class="num">2188</td>
+          <td class="num">0%</td>
+        </tr>
+        <tr class="parcial">
+          <td class="l">2026-09-08 17:48 <span class="tag">parcial</span> <span class="tag" title="de 25 original: -0 duplicada(s), -0 falha(s) de provedor, -1 outlier(s) de latência">limpo: -1</span><br><span class="tag">20260908T174802Z.json</span></td>
+          <td class="l">deepseek/deepseek-chat-v3.1 (+)</td>
+          <td class="l"><span class="tag on">sim</span></td>
+          <td class="num">24</td>
+          <td class="num">33%</td>
+          <td class="num">3/5</td>
+          <td class="num">0/5</td>
+          <td class="num">5/14</td>
+          <td class="num">17663</td>
+          <td class="num">2227</td>
+          <td class="num">5%</td>
+        </tr>
+        <tr class="parcial">
+          <td class="l">2026-09-08 17:36 <span class="tag">parcial</span> <span class="tag" title="de 25 original: -0 duplicada(s), -0 falha(s) de provedor, -1 outlier(s) de latência">limpo: -1</span><br><span class="tag">20260908T173608Z.json</span></td>
+          <td class="l">gemini-3.6-flash (+)</td>
+          <td class="l"><span class="tag on">sim</span></td>
+          <td class="num">24</td>
+          <td class="num">71%</td>
+          <td class="num">0/4</td>
+          <td class="num">0/2</td>
+          <td class="num">17/18</td>
+          <td class="num">0</td>
+          <td class="num">2618</td>
+          <td class="num">0%</td>
+        </tr>
+        <tr class="parcial">
+          <td class="l">2026-09-08 16:53 <span class="tag">parcial</span> <span class="tag" title="de 19 original: -0 duplicada(s), -0 falha(s) de provedor, -3 outlier(s) de latência">limpo: -3</span><br><span class="tag">20260908T165356Z.json</span></td>
+          <td class="l">deepseek/deepseek-chat-v3.1 (+)</td>
+          <td class="l"><span class="tag on">sim</span></td>
+          <td class="num">16</td>
+          <td class="num">50%</td>
+          <td class="num">4/7</td>
+          <td class="num">0/3</td>
+          <td class="num">3/5</td>
+          <td class="num">24087</td>
+          <td class="num">2095</td>
+          <td class="num">0%</td>
+        </tr>
+        <tr class="parcial">
+          <td class="l">2026-09-04 19:29 <span class="tag">parcial</span><br><span class="tag">20260904T192908Z.json</span></td>
+          <td class="l">gemini-3.6-flash (+)</td>
+          <td class="l"><span class="tag on">sim</span></td>
+          <td class="num">25</td>
+          <td class="num">44%</td>
+          <td class="num">0/6</td>
+          <td class="num">0/3</td>
+          <td class="num">11/16</td>
+          <td class="num">8448</td>
+          <td class="num">2270</td>
+          <td class="num">0%</td>
+        </tr>
+        <tr class="parcial">
+          <td class="l">2026-09-03 19:09 <span class="tag">parcial</span><br><span class="tag">20260903T190916Z.json</span></td>
+          <td class="l">deepseek/deepseek-chat-v3.1 (+)</td>
+          <td class="l"><span class="tag on">sim</span></td>
+          <td class="num">25</td>
+          <td class="num">92%</td>
+          <td class="num">8/8</td>
+          <td class="num">2/2</td>
+          <td class="num">13/15</td>
+          <td class="num">18422</td>
+          <td class="num">2017</td>
+          <td class="num">4%</td>
+        </tr>
+        <tr class="parcial">
+          <td class="l">2026-09-02 19:39 <span class="tag">parcial</span><br><span class="tag">20260902T193946Z.json</span></td>
+          <td class="l">deepseek/deepseek-chat-v3.1 (+)</td>
+          <td class="l"><span class="tag on">sim</span></td>
+          <td class="num">16</td>
+          <td class="num">69%</td>
+          <td class="num">2/2</td>
+          <td class="num">1/4</td>
+          <td class="num">8/10</td>
+          <td class="num">2792</td>
+          <td class="num">2093</td>
+          <td class="num">0%</td>
+        </tr>
+        <tr class="parcial">
+          <td class="l">2026-09-02 19:21 <span class="tag">parcial</span> <span class="tag" title="de 15 original: -0 duplicada(s), -0 falha(s) de provedor, -2 outlier(s) de latência">limpo: -2</span><br><span class="tag">20260902T192106Z.json</span></td>
+          <td class="l">deepseek/deepseek-chat-v3.1</td>
+          <td class="l"><span class="tag on">sim</span></td>
+          <td class="num">13</td>
+          <td class="num">46%</td>
+          <td class="num">6/7</td>
+          <td class="num">0/6</td>
+          <td class="num">—</td>
+          <td class="num">19194</td>
+          <td class="num">1716</td>
+          <td class="num">0%</td>
+        </tr></tbody>
+  </table>
+
+  <p class="legenda">
+    <span class="best">verde</span> = melhor valor da coluna ·
+    <span class="worst">vermelho</span> = pior · ambos só entre as rodadas comparáveis.
+    Acerto por categoria = <code>acertos/total</code> das perguntas cuja
+    <code>origem_esperada</code> é aquela. Latência p50 e tokens são por pergunta.
+  </p>
+</div>
+</body>
+</html>

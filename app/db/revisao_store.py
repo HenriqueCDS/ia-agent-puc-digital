@@ -25,7 +25,7 @@ versão em arquivo exigia.
 import logging
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import text
 
@@ -162,7 +162,7 @@ SELECT DISTINCT ON (dados->>'pergunta_hash')
     (dados->>'ms_llm')::float       AS ms_llm
 FROM telemetria
 WHERE dados->>'canal' = :canal
-  AND criado_em >= now() - make_interval(days => :dias)
+  {filtro_data}
   {filtro_origem}
 ORDER BY dados->>'pergunta_hash', criado_em DESC
 """
@@ -170,6 +170,8 @@ ORDER BY dados->>'pergunta_hash', criado_em DESC
 
 def linhas_da_rodada(
     dias: int = 90,
+    data_inicio: date | None = None,
+    data_fim: date | None = None,
     canal: str = "eval",
     grupo: str | None = None,
     origem: str | None = None,
@@ -181,18 +183,36 @@ def linhas_da_rodada(
     vivem em módulos diferentes (cada um dono do seu SQL, como o resto de
     `app/db`) e o volume é pequeno: o dataset tem ~160 itens, e o canal `eval` é
     só as rodadas de calibração, não o tráfego real.
+
+    `data_inicio`/`data_fim` filtram pela data de EXECUÇÃO (`criado_em`), em
+    vez da janela rolante `dias` — para "quero só o que rodou em tal dia/
+    período", não "os últimos N dias a partir de agora". Qualquer um dos dois
+    presente troca o filtro de janela pelo de data (o outro lado fica aberto:
+    só `data_inicio` = "daquele dia até hoje"; só `data_fim` = "desde sempre
+    até aquele dia").
     """
     _ensure_table(store)
     store = store or get_vector_store()
 
     filtro_origem = "AND dados->>'origem' = :origem" if origem else ""
-    params: dict = {"canal": canal, "dias": dias}
+    params: dict = {"canal": canal}
     if origem:
         params["origem"] = origem
 
+    if data_inicio is not None or data_fim is not None:
+        filtro_data = "AND criado_em >= :data_inicio AND criado_em < :data_fim"
+        # Limite superior EXCLUSIVO do dia seguinte: inclui o dia inteiro de
+        # `data_fim` (criado_em é timestamptz, então "= data_fim" sozinho só
+        # pegaria meia-noite).
+        params["data_inicio"] = data_inicio or date(1970, 1, 1)
+        params["data_fim"] = (data_fim + timedelta(days=1)) if data_fim else date.today() + timedelta(days=1)
+    else:
+        filtro_data = "AND criado_em >= now() - make_interval(days => :dias)"
+        params["dias"] = dias
+
     with store.session_maker() as sessao:
         exec_rows = sessao.execute(
-            text(_LINHAS_TELEMETRIA.format(filtro_origem=filtro_origem)), params
+            text(_LINHAS_TELEMETRIA.format(filtro_data=filtro_data, filtro_origem=filtro_origem)), params
         ).all()
         vered_rows = sessao.execute(
             text("SELECT telemetria_id, veredicto, nota FROM revisao_veredictos")

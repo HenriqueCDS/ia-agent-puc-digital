@@ -89,10 +89,16 @@
   .subtitulo { font-size: 12px; color: var(--texto-fraco); }
   header .direita { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-  select {
+  select, input[type="date"] {
     font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 9px;
     border: 1px solid var(--borda); background: var(--superficie-2); color: var(--texto);
   }
+  select:disabled, input[type="date"]:disabled { opacity: .45; }
+  #f-data-limpar {
+    font: inherit; font-size: 15px; line-height: 1; cursor: pointer; border: 0; border-radius: 9px;
+    padding: 5px 9px; background: var(--superficie-2); color: var(--texto-fraco);
+  }
+  #f-data-limpar:hover { color: var(--texto); }
   .abas { display: flex; gap: 4px; background: var(--superficie-2); padding: 3px; border-radius: 10px; }
   .abas button {
     font: inherit; font-size: 13px; cursor: pointer; border: 0; border-radius: 8px;
@@ -267,6 +273,9 @@
       <option value="90" selected>90 dias</option>
       <option value="365">1 ano</option>
     </select>
+    <input type="date" id="f-data-inicio" aria-label="Executado de">
+    <input type="date" id="f-data-fim" aria-label="Executado até">
+    <button type="button" id="f-data-limpar" title="Limpar filtro de data">&times;</button>
     <select id="f-grupo" aria-label="Grupo"><option value="">Todos os grupos</option></select>
     <select id="f-origem" aria-label="Origem obtida">
       <option value="">Todas as origens</option>
@@ -300,7 +309,7 @@ const ORIGENS = {
 const ORIGENS_ESPERAVEIS = ["base", "web", "encaminhado", "nenhuma"];
 
 const estado = {
-  filtros: { dias: 90, grupo: "", origem: "" },
+  filtros: { dias: 90, dataInicio: "", dataFim: "", grupo: "", origem: "" },
   linhas: [], resumo: null, serie: [],
   modo: "dashboard", idx: 0,
 };
@@ -334,7 +343,12 @@ function renderizarResposta(texto) {
 
 /* ---------- carga ---------- */
 async function carregar() {
-  const q = new URLSearchParams({ dias: estado.filtros.dias });
+  const { dataInicio, dataFim } = estado.filtros;
+  const q = new URLSearchParams(
+    dataInicio || dataFim ? {} : { dias: estado.filtros.dias }
+  );
+  if (dataInicio) q.set("data_inicio", dataInicio);
+  if (dataFim) q.set("data_fim", dataFim);
   if (estado.filtros.grupo) q.set("grupo", estado.filtros.grupo);
   if (estado.filtros.origem) q.set("origem", estado.filtros.origem);
   try {
@@ -936,6 +950,22 @@ document.querySelectorAll(".abas button").forEach((b) =>
 $("f-dias").addEventListener("change", (e) => { estado.filtros.dias = +e.target.value; carregar(); });
 $("f-grupo").addEventListener("change", (e) => { estado.filtros.grupo = e.target.value; carregar(); });
 $("f-origem").addEventListener("change", (e) => { estado.filtros.origem = e.target.value; carregar(); });
+
+function atualizarEstadoData() {
+  const ativo = !!(estado.filtros.dataInicio || estado.filtros.dataFim);
+  $("f-dias").disabled = ativo;
+}
+$("f-data-inicio").addEventListener("change", (e) => {
+  estado.filtros.dataInicio = e.target.value; atualizarEstadoData(); carregar();
+});
+$("f-data-fim").addEventListener("change", (e) => {
+  estado.filtros.dataFim = e.target.value; atualizarEstadoData(); carregar();
+});
+$("f-data-limpar").addEventListener("click", () => {
+  estado.filtros.dataInicio = ""; estado.filtros.dataFim = "";
+  $("f-data-inicio").value = ""; $("f-data-fim").value = "";
+  atualizarEstadoData(); carregar();
+});
 
 document.addEventListener("keydown", (e) => {
   if (estado.modo !== "revisao" || !estado.linhas.length) return;

@@ -27,6 +27,8 @@ mas só existe lá no canal `eval` (ver `telemetry.Registro.resposta`).
 import logging
 import statistics
 
+from datetime import date
+
 from fastapi import APIRouter, Body, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from pathlib import Path
@@ -311,17 +313,28 @@ def _resumo(linhas: list[revisao_store.LinhaRevisao]) -> dict:
 @router.get("/revisao/dados", include_in_schema=False)
 def dados(
     dias: int = 90,
+    data_inicio: date | None = None,
+    data_fim: date | None = None,
     canal: str = _CANAL_PADRAO,
     grupo: str | None = None,
     origem: str | None = None,
 ) -> JSONResponse:
     """Tudo que a página precisa numa chamada: as linhas + os agregados + as
-    opções de filtro (grupos e origens que de fato existem)."""
-    linhas = revisao_store.linhas_da_rodada(dias=dias, canal=canal, grupo=grupo, origem=origem)
+    opções de filtro (grupos e origens que de fato existem).
+
+    `data_inicio`/`data_fim` (YYYY-MM-DD) filtram pela data de EXECUÇÃO
+    (`criado_em`) em vez da janela rolante `dias` — ver `revisao_store.
+    linhas_da_rodada`. Presentes, têm prioridade sobre `dias`.
+    """
+    linhas = revisao_store.linhas_da_rodada(
+        dias=dias, data_inicio=data_inicio, data_fim=data_fim, canal=canal, grupo=grupo, origem=origem
+    )
     return JSONResponse(
         {
             "filtros": {
                 "dias": dias,
+                "data_inicio": data_inicio.isoformat() if data_inicio else None,
+                "data_fim": data_fim.isoformat() if data_fim else None,
                 "canal": canal,
                 "grupo": grupo,
                 "origem": origem,

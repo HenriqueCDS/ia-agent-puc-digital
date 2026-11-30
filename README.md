@@ -135,6 +135,13 @@ Há dois caminhos até essas páginas:
   (~15s); o pré-crawl existe para mantê-lo raro. Liga/desliga com
   `WEB_FALLBACK_ENABLED`.
 
+  **Vale a pena? (A/B)** — rode o dataset com `WEB_FALLBACK_ENABLED=false` e
+  depois `=true` (modelo fixo, `-c`, N≥3 por causa do ~12% que o `ddgs` faz
+  oscilar) e compare com `python -m scripts.eval_ab <off>.json <on>.json --foco web`:
+  ele isola quantas perguntas `web` foram **resgatadas** (`nenhuma` → `web`
+  certo), o **dano colateral** (respondeu `web` onde devia encaminhar) e o
+  **custo** de latência das que caíram na busca ao vivo.
+
 Nada relevante em nenhum dos dois → resposta com o contato da secretaria. Ver
 `app/agent/web_fallback.py` e `eval/analises/kb-3-melhorar-fallback-na-base.md`.
 
@@ -508,6 +515,50 @@ nas rodadas reais ([`analise-telemetria-2026-08-26.md`](eval/analises/analise-te
   total: duas trocas em direção oposta se cancelam no agregado e escondem
   instabilidade real.
 
+#### Painel de comparação de rodadas
+
+`eval_run` deixa uma rodada por arquivo em `eval/resultados/<timestamp>.json`.
+Para comparar várias rodadas sem abrir um JSON de cada vez, o painel agrega
+tudo numa página única:
+
+```bash
+python -m scripts.eval_dashboard            # gera eval/resultados/dashboard.html
+python -m scripts.eval_dashboard --abrir    # e abre no navegador
+```
+
+Uma linha por rodada: modelo, reranker ligado/desligado, N de perguntas,
+**acerto de roteamento** geral e por categoria (`base`/`web`/`encaminhado`),
+latência p50, tokens médios e cache hit. A célula verde é o melhor valor da
+coluna, a vermelha o pior, e uma "leitura automática" aponta a melhor rodada e
+o A/B do reranker (ON × OFF). É um arquivo HTML estático, **sem CDN e sem
+chamada de LLM** — mesma filosofia da `/demo`.
+
+Duas armadilhas que o painel sinaliza em vez de esconder: as rodadas cobrem
+**subconjuntos diferentes** (o dataset cresceu de 25 → 225, e há rodadas de A/B
+com um grupo só), então as linhas com N abaixo do topo saem marcadas `parcial`
+e **não** entram na disputa de "melhor"; e, como todo o resto da suíte, o que
+ele compara é só o **roteamento** — a fidelidade da resposta continua manual.
+
+##### Por que um painel próprio, e não Ragas / DeepEval / Langfuse
+
+O que `acertou` não mede (uma resposta fiel ao documento × uma que inventa o
+procedimento) pediria um **LLM-as-judge** — `faithfulness`/`answer_correctness`
+do **Ragas**, ou o `G-Eval` do **DeepEval** usando o campo `criterio` como
+rubrica. A decisão para esta fase foi **adiar o juiz** e construir o painel
+determinístico acima. O trade-off, explícito:
+
+| Opção | O que daria | Por que não agora |
+|---|---|---|
+| **Ragas / DeepEval** (juiz LLM) | fidelidade e correção da resposta — exatamente o gap de `acertou` | **cada julgamento gasta token**, e cota de LLM é o gargalo recorrente da PoC (Gemini free: ~20 req/dia); o juiz também é probabilístico e precisaria de N≥3 + calibração contra gabarito |
+| **Langfuse / Phoenix** (observabilidade self-host) | UI de histórico, datasets versionados, scores sem egress | outra infra de pé para uma PoC; o git + o nome com timestamp **já versionam** as rodadas, e o painel já faz a leitura comparativa |
+| **LangSmith** (SaaS) | integração 1ª-classe com LangChain | manda transcrição para fora — conflita com a postura de LGPD/PII do projeto (nada de egress além do LLM e da busca, já mascarados) |
+| **Painel próprio** (escolhido) | comparação das métricas que já existem no JSON | **zero token, zero infra nova**; não julga qualidade (segue manual via `criterio` / `/revisao`), e a comparação só vale N contra N |
+
+Quando a fidelidade virar prioridade e houver cota, o encaixe natural é um
+`scripts/eval_judge.py` que roda Ragas/DeepEval **sobre os JSONs já salvos**
+(offline, sem reexecutar o agente), apontando o juiz para o Gemini — ver a
+linha "Juiz de fidelidade" na [tabela de extensão](#pontos-de-extensão-features-fora-da-v1).
+
 ### `assunto` e `topico`
 
 Dois campos com papéis diferentes, e **nenhum deles custa uma chamada extra**:
@@ -750,6 +801,8 @@ Na telemetria, `cache_pre_retrieval=true` distingue o primeiro caso (com
 | `scripts/seed_perguntas.py` | UPSERT do `perguntas.jsonc` na tabela `exemplo_perguntas` (idempotente) |
 | `scripts/eval_run.py` | roda o dataset (do banco) contra o agente de verdade, salva local + telemetria |
 | `scripts/eval_report.py` | audita, na telemetria já gravada, o mesmo dataset (sem reexecutar) |
+| `scripts/eval_dashboard.py` | painel HTML comparando todas as rodadas de `eval/resultados/*.json` (offline, sem LLM) |
+| `scripts/eval_ab.py` | A/B item a item entre duas rodadas (ex.: `WEB_FALLBACK_ENABLED` off × on) — resgates, dano colateral e custo, offline |
 | `scripts/clear_cache.py` | apaga os dois caches (`resposta_cache` + `resposta_cache_pergunta`) — necessário antes de toda rodada de calibração |
 | `scripts/clear_logs.py` | apaga a tabela `telemetria` |
 | `eval/` | datasets de avaliação, análises de telemetria e `backlog-problemas.md` (fila priorizada de correções) |
@@ -769,6 +822,7 @@ Cada feature futura tem um lugar já definido — nenhuma exige reescrever a bas
 | **Busca híbrida** (BM25 + vetor) | `app/retrieval/retriever.py` | eixo de recall, ortogonal ao reranker — entra entre a busca e o corte |
 | **Canal de atendimento** (portal, WhatsApp) | `app/main.py` | mais rotas; a lógica já está em `responder.py` |
 | **Classificação de intenção / escalonamento** | antes do `retrieve` em `responder.py` | roteia entre responder e encaminhar para humano |
+| **Juiz de fidelidade** (LLM-as-judge) | `scripts/eval_judge.py` novo, sobre `eval/resultados/*.json` | mede o que `acertou` não cobre (resposta fiel × inventada) via Ragas/DeepEval rodando offline; pré-requisito é cota de LLM e calibração contra o gabarito (ver _Painel de comparação de rodadas_) |
 
 ## Decisões e trade-offs
 
@@ -827,6 +881,16 @@ Cada feature futura tem um lugar já definido — nenhuma exige reescrever a bas
   invalidação é explícita — toda reingestão limpa a tabela (o choke point de
   escrita no índice é um só, `pipeline._indexar_chunks`). As duas ficam no
   Postgres da ingestão, sem infra nova.
+
+- **Comparação de rodadas por painel próprio, não por framework de eval** (PoC):
+  o gap de qualidade que `acertou` não mede pediria um LLM-as-judge
+  (Ragas/DeepEval), mas cada julgamento gasta a cota que é o gargalo da fase, e
+  o juiz é probabilístico. A escolha foi um painel determinístico sobre os JSONs
+  que já existem (`scripts/eval_dashboard.py`) — zero token, zero infra nova,
+  versionado por git. Custo: a fidelidade segue na conferência manual
+  (`criterio` / `/revisao`) e a comparação entre rodadas só vale N contra N. O
+  juiz LLM fica para quando houver cota, rodando offline sobre os mesmos
+  arquivos (ver _Painel de comparação de rodadas_).
 
 ## Próximos passos sugeridos
 
