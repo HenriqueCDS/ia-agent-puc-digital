@@ -34,7 +34,7 @@ class PrefixoDeInstrucao(Embeddings):
     COMPOSIÇÃO, e não herança de `HuggingFaceEmbeddings`: aquela classe é um
     modelo pydantic com `extra="forbid"`, então herdar para acrescentar dois
     campos arrasta a validação dela junto. Aqui só o contrato `Embeddings` do
-    LangChain importa — que é o que o PGVector e o `web_fallback` consomem.
+    LangChain importa — que é o que o PGVector consome.
     """
 
     def __init__(self, base: Embeddings, prefixo_pergunta: str, prefixo_documento: str):

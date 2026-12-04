@@ -11,7 +11,6 @@ from langchain_core.language_models import BaseChatModel
 from app.agent.preprocess import normalize
 from app.agent.prompts import (
     ANSWER_PROMPT,
-    ANSWER_PROMPT_WEB,
     SEM_CONTEXTO,
     eh_fora_de_escopo,
     eh_insuficiente,
@@ -21,7 +20,6 @@ from app.agent.prompts import (
 )
 from app.agent import guardrail
 from app.agent.triagem import classificar
-from app.agent.web_fallback import buscar_na_web, fonte_permitida, termo_bloqueado
 from app.core import pii, telemetry
 from app.core.config import CONTATO_PADRAO, settings
 from app.core.models import Answer, Query, RetrievedChunk
@@ -37,8 +35,7 @@ def _conteudo_limitado(texto: str) -> str:
     """Corta uma fonte de contexto no teto de caracteres (ver o setting).
 
     Uma página densa de PDF entra no retrieval como um "chunk" só (o splitter
-    não divide página — ver `config.embedding_model`), e a busca web às vezes
-    devolve um `body` de milhares de caracteres. Cinco desses no mesmo prompt
+    não divide página — ver `config.embedding_model`). Cinco desses no mesmo prompt
     estouram o limite de token por requisição de provider de tier gratuito
     (HTTP 413). O corte é por caractere, no fim, com marca — perder o rodapé de
     uma página é melhor que a requisição inteira falhar.
@@ -66,10 +63,9 @@ def _resolver_llm(query: Query, llm: BaseChatModel | None) -> BaseChatModel:
     quem usa o agente como biblioteca — um override vindo do request não pode
     passar por cima dele.
 
-    Resolvido aqui, e não nos dois pontos de chamada, para que `query.modelo`
-    valha igual no caminho da base e no da web. Espalhar isso seria repetir a
-    mesma decisão em cada fonte de contexto nova (ver o PONTO DE EXTENSÃO em
-    `_responder`), e é exatamente onde se esquece.
+    Resolvido aqui, e não no ponto de chamada, para que `query.modelo` valha
+    igual em cada fonte de contexto nova (ver o PONTO DE EXTENSÃO em
+    `_responder`) — espalhar a decisão é exatamente onde se esquece.
     """
     if llm is not None:
         return llm
@@ -80,12 +76,11 @@ def _resolver_llm(query: Query, llm: BaseChatModel | None) -> BaseChatModel:
 
 def _sem_pii(query: Query) -> Query:
     """Mascara identificador pessoal / credencial do TEXTO da pergunta antes de
-    ele sair da máquina — o prompt do provedor de LLM (EUA) e a query da busca
-    web (PII-1 / PII-2).
+    ele sair da máquina — o prompt do provedor de LLM (EUA) (PII-1 / PII-2).
 
     `pii.mascarar` já rodava, mas só nos campos DERIVADOS e persistidos
     (`topico`, `erro`, `resposta`, em `telemetry.registrar`). A pergunta CRUA
-    seguia para `llm.invoke` e `buscar_na_web` com CPF, RA, e-mail, telefone e a
+    seguia para `llm.invoke` com CPF, RA, e-mail, telefone e a
     senha que o aluno cola no texto ("minha senha é Aluno@2026, não entra").
 
     A DETECÇÃO continua sobre o texto original: `telemetry.registrar` roda
@@ -95,7 +90,7 @@ def _sem_pii(query: Query) -> Query:
     ORDEM (PII-3): chamada DEPOIS do guardrail e da triagem em `_responder` —
     as duas casam padrões sobre o texto original (um deles preso a "ID de
     aluno", que `pii.mascarar` consumiria) e não fazem egress. Antes só de
-    retrieval/base/web.
+    retrieval/base.
 
     Mascarar, não recusar (decisão do backlog): "não consigo acessar, meu RA é
     [ra]" é perfeitamente respondível, e barrar toda pergunta com RA deixaria o
@@ -105,7 +100,7 @@ def _sem_pii(query: Query) -> Query:
     limpo = pii.mascarar(query.text)
     if limpo == query.text:
         return query
-    logger.info("PII na pergunta mascarada antes de sair para provedor/web")
+    logger.info("PII na pergunta mascarada antes de sair para o provedor")
     return replace(query, text=limpo)
 
 
@@ -255,19 +250,6 @@ def _assunto_dos_chunks(chunks: list[RetrievedChunk]) -> str | None:
                  if c.document.metadata.get("assunto")), None)
 
 
-def _assunto_da_web(chunks: list[RetrievedChunk]) -> str | None:
-    """Assunto pela allowlist: cada FonteWeb declara o seu (ver config.WEB_ALLOWLIST).
-
-    A URL já foi revalidada contra a allowlist antes de chegar aqui, então isto
-    é só reler o casamento — nenhuma chamada, nenhum token.
-    """
-    for chunk in chunks:
-        fonte = fonte_permitida(chunk.document.metadata.get("source_name", ""))
-        if fonte and fonte.assunto:
-            return fonte.assunto
-    return None
-
-
 def _registrar_assunto(registro: telemetry.Registro, valor: str | None, origem: str) -> None:
     """Só preenche se o usuário não informou — o que ele passou tem precedência."""
     if registro.assunto_origem == "informado" or not valor:
@@ -287,7 +269,7 @@ def _encaminhar_por_guardrail(registro: telemetry.Registro) -> Answer:
 
     Mesmo texto e rótulo do guardrail de entrada; `recusa_modelo=True` porque a
     causa é a mesma do VET-2 e a pauta é calibrar `guardrail._PADROES`, não
-    indexar. Chamado dos dois vetos (`_tentar_base`, `_responder_pela_web`) —
+    indexar. Chamado do veto em `_tentar_base` —
     antes do veto de contexto, para o abuso não ser confundido com "a base não
     cobre" — e da rede final de `answer()`.
     """
@@ -296,63 +278,10 @@ def _encaminhar_por_guardrail(registro: telemetry.Registro) -> Answer:
     return Answer(text=CONTATO_PADRAO, sources=[], grounded=False, origem="encaminhado")
 
 
-def _responder_pela_web(
-    query: Query, llm: BaseChatModel | None, registro: telemetry.Registro
-) -> Answer:
-    """Fallback: sintetiza a resposta a partir de páginas públicas oficiais.
-
-    `grounded` continua False mesmo quando a web responde — a informação de fato
-    não estava na base, e é esse sinal que revela qual documento falta indexar.
-    Quem quer distinguir os dois casos lê `Answer.origem`.
-
-    Sem cache aqui de propósito: a `_cache_key` do caminho normal depende de ids
-    de chunk, que não existem para resultado de web, e conteúdo externo muda sem
-    aviso enquanto a tabela `resposta_cache` não tem TTL. É o caminho raro.
-    """
-    with telemetry.cronometro(registro, "ms_web"):
-        resultados = buscar_na_web(query)
-    if not resultados:
-        return _encaminhar_para_secretaria()
-
-    llm = _resolver_llm(query, llm)
-    mensagens = ANSWER_PROMPT_WEB.format_messages(
-        contexto=_format_context(resultados),
-        pergunta=query.text,
-    )
-    with telemetry.cronometro(registro, "ms_llm"):
-        resposta = llm.invoke(mensagens)
-    registro.somar_tokens(resposta)
-
-    # Antes de qualquer outro uso do texto: o marcador de tópico é do sistema e
-    # não pode chegar ao aluno nem atrapalhar o veto logo abaixo (que testa o
-    # início da string).
-    texto, topico = separar_topico(str(resposta.content))
-    registro.topico = topico
-
-    # TRI-4 — antes do veto de contexto: o pedido é abuso que o guardrail léxico
-    # não pegou e o modelo o marcou. Encaminha como o guardrail, não como "a web
-    # não cobriu".
-    if eh_fora_de_escopo(texto):
-        logger.warning("busca externa: modelo marcou o pedido como fora de escopo")
-        return _encaminhar_por_guardrail(registro)
-
-    _registrar_assunto(registro, _assunto_da_web(resultados), "allowlist")
-
-    # Último filtro, e o único que enxerga a pergunta e os trechos juntos: o
-    # prompt autoriza o modelo a vetar snippets que passaram pelos cortes
-    # anteriores mas não respondem de fato.
-    if eh_insuficiente(texto):
-        logger.info("busca externa: LLM considerou os trechos insuficientes")
-        registro.web_insuficiente = True
-        return _encaminhar_para_secretaria()
-
-    return Answer(text=texto, sources=resultados, grounded=False, origem="web")
-
-
 def answer(query: Query, llm: BaseChatModel | None = None) -> Answer:
     """Responde à pergunta e registra uma linha de telemetria por chamada.
 
-    A instrumentação mora aqui, e não dentro de `retrieve`/`buscar_na_web`,
+    A instrumentação mora aqui, e não dentro de `retrieve`,
     porque só este nível vê a pergunta inteira: custo, caminho e qualidade do
     retrieval na mesma linha. Ver `app/core/telemetry.py` — o texto da pergunta
     nunca é registrado, só `assunto` e hash.
@@ -367,9 +296,8 @@ def answer(query: Query, llm: BaseChatModel | None = None) -> Answer:
     ) as registro:
         resultado = _responder(query, llm, registro)
 
-        # TRI-4 — rede FINAL para o marcador `#FORA_DE_ESCOPO#`: os dois vetos
-        # (`_tentar_base`, `_responder_pela_web`) já o checam antes do veto de
-        # contexto; esta é a garantia de funil único para uma fonte de contexto
+        # TRI-4 — rede FINAL para o marcador `#FORA_DE_ESCOPO#`: `_tentar_base`
+        # já o checa antes do veto de contexto; esta é a garantia de funil único para uma fonte de contexto
         # futura que esqueça de checar (mesmo papel do `eh_insuficiente` abaixo).
         if resultado.origem not in ("nenhuma", "encaminhado") and eh_fora_de_escopo(
             resultado.text
@@ -385,11 +313,11 @@ def answer(query: Query, llm: BaseChatModel | None = None) -> Answer:
         # negou a obedecer o pedido (quase sempre em inglês) e esse texto passou
         # como resposta. É um jailbreak/abuso que furou o guardrail léxico (que
         # não pega paráfrase nem outro idioma). Ao contrário do veto de contexto
-        # abaixo, a web não ajudaria — então o desfecho é o mesmo do guardrail:
+        # abaixo, não é lacuna da base — então o desfecho é o mesmo do guardrail:
         # `origem="encaminhado"`, texto PT-BR de contato, e o assunto "fora de
         # escopo" com `assunto_origem="guardrail"` (que `scripts.lacunas` já
-        # filtra). Checado aqui, no funil único, porque a recusa pode vir tanto
-        # do ramo da base quanto do da web.
+        # filtra). Checado aqui, no funil único, para valer também para fontes
+        # de contexto futuras.
         if resultado.origem not in ("nenhuma", "encaminhado") and eh_recusa_de_compliance(
             resultado.text
         ):
@@ -407,8 +335,8 @@ def answer(query: Query, llm: BaseChatModel | None = None) -> Answer:
         # Cobre um CAMINHO que não vetou, não uma forma de marcador que a
         # detecção não reconhece — `eh_insuficiente` é a mesma função dos vetos,
         # então o que ela não vê aqui ela também não viu lá. O valor está em ser
-        # o funil único: hoje o veto está duplicado em `_tentar_base` e
-        # `_responder_pela_web`, e cada fonte de contexto nova (tool calling,
+        # o funil único: hoje o veto está em `_tentar_base`, e cada fonte de
+        # contexto nova (tool calling,
         # APIs em tempo real — ver o PONTO DE EXTENSÃO em `_responder`) é mais
         # um lugar onde esquecer o veto é possível. Aqui não tem como esquecer.
         #
@@ -424,7 +352,7 @@ def answer(query: Query, llm: BaseChatModel | None = None) -> Answer:
             resultado = _encaminhar_para_secretaria()
 
         # VET-6 — rede final para o marcador de tópico: `separar_topico` já o
-        # extrai nos dois ramos, mas se o modelo o pôs numa forma que a extração
+        # extrai em `_tentar_base`, mas se o modelo o pôs numa forma que a extração
         # não reconheceu (inline, com markdown), ele não pode chegar ao aluno.
         # Reusa o mesmo padrão; sem marcador, o texto volta idêntico.
         texto_sem_marcador = sem_marcador_topico(resultado.text)
@@ -453,12 +381,12 @@ def _responder(
     qualidade do RAG é depurada: dá para inspecionar o contexto recuperado antes
     da chamada ao LLM.
 
-    São dois caminhos: o normal (contexto da base indexada, ver `_tentar_base`) e
-    o de fallback, em que a resposta vem de páginas públicas oficiais (ver
-    `_responder_pela_web`). O fallback nunca é escolhido pelo LLM — o gatilho é
-    um dos dois `if` abaixo: `not chunks` (retrieval não achou nada acima do
-    limiar) ou `_tentar_base` devolvendo `None` (achou chunks, mas o LLM decidiu
-    que nenhum cobre a pergunta).
+    A base indexada inclui os PDFs internos E as páginas públicas oficiais da
+    allowlist, pré-indexadas pelo crawler (`scripts/crawl.py`) — não há busca
+    externa em tempo real. Sem cobertura, a pergunta vai para a secretaria; o
+    gatilho é um dos dois `if` abaixo, nunca o LLM sozinho: `not chunks`
+    (retrieval não achou nada acima do limiar) ou `_tentar_base` devolvendo
+    `None` (achou chunks, mas o LLM decidiu que nenhum cobre a pergunta).
 
     Antes dos dois vem a triagem por assunto (ver `app/agent/triagem.py`): a
     pergunta que é de outro departamento sai aqui, sem tocar em nenhuma das
@@ -467,11 +395,11 @@ def _responder(
     PONTO DE EXTENSÃO — quando entrarem APIs públicas consultadas em tempo real
     (calendário acadêmico, API do Canvas), elas viram mais uma fonte de contexto
     concatenada aqui. Com três ou mais fontes assim, o roteamento passa a valer
-    como tool calling, tendo `retrieve` e `buscar_na_web` como tools.
+    como tool calling, tendo `retrieve` como uma das tools.
     """
     # ANTES DE TUDO: mascara CPF/RA/e-mail/telefone/senha do texto da pergunta.
-    # Feito aqui, no funil único, e não em cada `format_messages`/`buscar_na_web`
-    # — todo caminho abaixo (guardrail, triagem, retrieval, base, web) já opera
+    # Feito aqui, no funil único, e não em cada `format_messages` — todo
+    # caminho abaixo (guardrail, triagem, retrieval, base) já opera
     # sobre a versão limpa, e cada fonte de contexto nova (ver o PONTO DE
     # EXTENSÃO acima) herda a contenção de graça. A detecção para a telemetria
     # já rodou sobre o texto original em `telemetry.registrar`.
@@ -479,7 +407,7 @@ def _responder(
 
     # ANTES DA TRIAGEM: pedido de ataque/abuso (injeção de prompt, exfiltração de
     # segredo, execução não autorizada, código de exploit) é encaminhado para o
-    # suporte sem tocar em RAG, web nem LLM. Mesmo desfecho da triagem
+    # suporte sem tocar em RAG nem LLM. Mesmo desfecho da triagem
     # (`origem="encaminhado"`) — a decisão de 2026-08-27 foi consolidar toda
     # recusa nesse caminho em vez de criar uma origem nova. Ver o módulo
     # `guardrail` e eval/analise-telemetria-2026-08-27.md §8.
@@ -544,18 +472,14 @@ def _responder(
 
     # Guardrail: em suporte acadêmico, não responder é melhor que alucinar um
     # procedimento. Também sinaliza quais documentos faltam na base.
-    #
-    # O guardrail deixou de ser um beco sem saída e virou um roteador: antes de
-    # encaminhar para a secretaria, tenta as páginas públicas oficiais. Só este
-    # ramo paga a latência da busca externa — as perguntas que a base responde
-    # bem seguem pelo caminho de sempre.
     if not chunks:
         # Sem chunks não há metadata; o termo da blocklist é o único rótulo
         # disponível de graça, e cobre justamente o caminho `origem="nenhuma"`,
-        # que não faz chamada nenhuma ao LLM (logo, não tem tópico).
-        _registrar_assunto(registro, termo_bloqueado(query.text), "blocklist")
-        if settings.web_fallback_enabled:
-            return _responder_pela_web(query, llm, registro)
+        # que não faz chamada nenhuma ao LLM (logo, não tem tópico). Com a
+        # triagem ligada, pergunta que casa a blocklist já saiu acima; isto só
+        # rotula quando `TRIAGEM_ENABLED=false`.
+        categoria = classificar(query.text)
+        _registrar_assunto(registro, categoria.assunto if categoria else None, "blocklist")
         return _encaminhar_para_secretaria()
 
     # TRI-3 — o guardrail de entrada só vê a pergunta. Um payload de injeção pode
@@ -584,13 +508,9 @@ def _responder(
 
     # A base tinha chunks acima do limiar (por isso não caiu no `if not chunks`
     # acima), mas o próprio LLM decidiu que nenhum deles cobre a pergunta
-    # (`CONTEXTO_INSUFICIENTE`) — mesmo roteador de antes da secretaria, só que
-    # o motivo agora vem do LLM, não do retriever. É o gatilho que faltava: sem
-    # ele, um chunk fraco (score só um pouco acima de `relevance_threshold`)
-    # produzia um "não encontrei" em texto livre direto pro aluno, sem nunca
-    # tentar a busca externa.
-    if settings.web_fallback_enabled:
-        return _responder_pela_web(query, llm, registro)
+    # (`CONTEXTO_INSUFICIENTE`). Sem este veto, um chunk fraco (score só um
+    # pouco acima de `relevance_threshold`) produzia um "não encontrei" em texto
+    # livre direto pro aluno, em vez do encaminhamento padrão.
     return _encaminhar_para_secretaria()
 
 
@@ -603,9 +523,8 @@ def _tentar_base(
 ) -> Answer | None:
     """Responde com o contexto da base, ou None se o LLM considerar insuficiente.
 
-    None é o sinal para `_responder` tentar a busca externa antes da secretaria
-    — mesmo veto que `_responder_pela_web` já aplicava do lado da web
-    (`CONTEXTO_INSUFICIENTE`, ver prompts.py), agora também do lado da base.
+    None é o sinal para `_responder` encaminhar para a secretaria
+    (`CONTEXTO_INSUFICIENTE`, ver prompts.py).
 
     `pre_cache_key`, quando não-nulo, é onde a resposta bem-sucedida também é
     gravada no cache PRÉ-RETRIEVAL — para a próxima ocorrência da mesma pergunta
@@ -651,7 +570,7 @@ def _tentar_base(
         # junto, sem coluna nova e sem reclassificar (`separar_topico` roda de
         # novo na leitura). Isso vale também para um `bruto` igual a
         # `CONTEXTO_INSUFICIENTE`: um cache hit futuro repete o veto e volta a
-        # tentar a web, em vez de mostrar o marcador cru para o aluno — a
+        # encaminhar, em vez de mostrar o marcador cru para o aluno — a
         # checagem abaixo roda igual nos dois casos (cache hit ou chamada
         # nova).
         if cache_key:
@@ -661,7 +580,7 @@ def _tentar_base(
 
     # TRI-4 — antes do veto de contexto: o modelo marcou o pedido como abuso /
     # fora de escopo (regra do `SYSTEM`) porque o guardrail léxico não pegou.
-    # Encaminha como o guardrail, não deixa virar "a base não cobre" → web.
+    # Encaminha como o guardrail, não deixa virar "a base não cobre".
     if eh_fora_de_escopo(texto):
         logger.warning("base: modelo marcou o pedido como fora de escopo (#FORA_DE_ESCOPO#)")
         return _encaminhar_por_guardrail(registro)

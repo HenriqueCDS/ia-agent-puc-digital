@@ -15,12 +15,26 @@ Escopo da v1: base local + páginas da allowlist, sem dados sigilosos do aluno.
 Ingestão offline (arquivos locais + páginas da allowlist crawladas) → pgvector;
 runtime por pergunta com guardrail, triagem, mascaramento de PII, retrieval de 2
 estágios (E5 + reranker cross-encoder), cache em duas camadas, cadeia de fallback
-entre 4 provedores de LLM e busca externa restrita; cada resposta gera uma linha
+entre 4 provedores de LLM; cada resposta gera uma linha
 de telemetria que alimenta o relatório de lacunas, a suíte de eval e o dashboard
 `/revisao`. A lista de componentes e as decisões estão em
 [arquitetura-agente-ia-suporte-ead-v0.md](arquitetura-agente-ia-suporte-ead-v0.md);
 a fonte do diagrama é
 [docs/arquitetura-agente-ia-suporte-ead-v0.mermaid](docs/arquitetura-agente-ia-suporte-ead-v0.mermaid).
+
+**Regenerar a imagem** depois de editar o `.mermaid` (usa o Edge já instalado,
+sem baixar Chromium; PowerShell, na raiz do projeto):
+
+```powershell
+'{"executablePath":"C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"}' | Out-File -Encoding ascii $env:TEMP\puppeteer.json
+$env:PUPPETEER_SKIP_DOWNLOAD=1
+npm install --prefix $env:TEMP\mmdc --no-audit --no-fund @mermaid-js/mermaid-cli@11
+& "$env:TEMP\mmdc\node_modules\.bin\mmdc.cmd" -i docs/arquitetura-agente-ia-suporte-ead-v0.mermaid `
+  -o docs/arquitetura-agente-ia-suporte-ead-v0.png -p $env:TEMP\puppeteer.json -s 2.5 -b white
+```
+
+(`npx -y @mermaid-js/mermaid-cli` não serve no Windows: baixa o pacote mas não
+acha o binário `mmdc`.)
 
 ## Resumo
 
@@ -39,12 +53,12 @@ OpenRouter atrás de uma interface única.
 |---|---|
 | Design para *custo* e *falha* de LLM | cadeia de fallback (erro de pedido propaga, erro de provedor cai p/ o próximo); cache por conjunto de chunks; teto diário + rate limit por consumidor |
 | Segurança de um agente | guardrail léxico (OWASP LLM Top 10) + triagem por assunto + allowlist fechada por *path*, não por domínio; camadas no `SYSTEM` atrás do léxico |
-| LGPD / privacidade | pergunta nunca é gravada (só hash); mascaramento de PII **antes do egress** (LLM nos EUA, busca no DuckDuckGo) e antes da persistência |
+| LGPD / privacidade | pergunta nunca é gravada (só hash); mascaramento de PII **antes do egress** (LLM nos EUA) e antes da persistência |
 | Observabilidade | 1 linha JSON por pergunta (token, latência por etapa, origem da resposta); telemetria vira relatório de lacunas de ingestão |
 | Idempotência e evolução de schema | id determinístico por chunk; coluna `vector` sem dimensão fixa; metadata desde o dia 1 p/ conviver com scraping/API depois |
-| Rigor de avaliação | dataset de eval versionado rodado contra o agente real; armadilhas documentadas (cache mascara o pipeline; fallback troca o gerador no meio da rodada; ~12% das perguntas oscilam pela busca externa) |
+| Rigor de avaliação | dataset de eval versionado rodado contra o agente real; armadilhas documentadas (cache mascara o pipeline; fallback troca o gerador no meio da rodada) |
 
-**Números:** 602 testes que rodam **sem banco, sem chave de API e sem rede**
+**Números:** 599 testes que rodam **sem banco, sem chave de API e sem rede**
 (dublês de vector store, LLM, cache, busca e relógio); validado ponta a ponta
 contra Postgres real 165 arquivo(s), 8100 chunk(s) no total..
 
@@ -119,31 +133,21 @@ o portal **não** entra inteiro nem por subdomínio: uma página nova só passa 
 citável depois de alguém conferir e adicionar o prefixo (KB-2 — antes disso o
 agente citava vestibular e avaliação institucional em pergunta de nota).
 
-Há dois caminhos até essas páginas:
+O caminho até essas páginas é o **pré-crawl**: `python -m scripts.crawl` lê o
+sitemap de cada fonte, filtra pelos `path_prefixes` (`app/core/allowlist.py`),
+extrai o conteúdo e indexa no pgvector com `source_type="web"` /
+`categoria="web"` e o `assunto` da fonte. Roda semanalmente. A pergunta cujo
+conteúdo já foi crawlado é respondida pelo RAG normal (~300ms, `grounded=true`);
+o trecho entra no prompt marcado como `[Fonte web pública indexada: <url>]` e o
+`SYSTEM` manda tratá-lo como página pública, não material interno revisado (KB-6).
 
-- **Pré-crawl (comum)** — `python -m scripts.crawl` lê o sitemap de cada fonte,
-  filtra pelos `path_prefixes` (reusando a mesma revalidação da busca ao vivo),
-  extrai o conteúdo e indexa no pgvector com `source_type="web"` /
-  `categoria="web"` e o `assunto` da fonte. Roda semanalmente. A pergunta cujo
-  conteúdo já foi crawlado é respondida pelo RAG normal (~300ms, `grounded=true`);
-  o trecho entra no prompt marcado como `[Fonte web pública indexada: <url>]` e o
-  `SYSTEM` manda tratá-lo como página pública, não material interno revisado (KB-6).
-- **Busca ao vivo (rede)** — quando nem a base nem o conteúdo crawlado cobrem, o
-  `web_fallback` raspa o DuckDuckGo (uma query `site:<host>` por fonte, cada URL
-  revalidada contra a allowlist), corta por similaridade com o embedding local e
-  passa por um veto final do LLM (`#SEM_COBERTURA#`). É o caminho raro e caro
-  (~15s); o pré-crawl existe para mantê-lo raro. Liga/desliga com
-  `WEB_FALLBACK_ENABLED`.
-
-  **Vale a pena? (A/B)** — rode o dataset com `WEB_FALLBACK_ENABLED=false` e
-  depois `=true` (modelo fixo, `-c`, N≥3 por causa do ~12% que o `ddgs` faz
-  oscilar) e compare com `python -m scripts.eval_ab <off>.json <on>.json --foco web`:
-  ele isola quantas perguntas `web` foram **resgatadas** (`nenhuma` → `web`
-  certo), o **dano colateral** (respondeu `web` onde devia encaminhar) e o
-  **custo** de latência das que caíram na busca ao vivo.
-
-Nada relevante em nenhum dos dois → resposta com o contato da secretaria. Ver
-`app/agent/web_fallback.py` e `eval/analises/kb-3-melhorar-fallback-na-base.md`.
+**Sem busca ao vivo (POC)** — havia um fallback que raspava o DuckDuckGo
+(`ddgs`) quando nem a base nem o conteúdo crawlado cobriam a pergunta. Foi
+removido: era o caminho mais lento (~15s), sujeito a rate limit, fonte de ~12%
+de oscilação no eval e de egress extra da pergunta — e o pré-crawl já cobre as
+mesmas páginas da allowlist. Nada relevante na base → resposta com o contato da
+secretaria. Evidência, o que se perde e o que ficou como registro: ver
+_Trade-off: remoção da busca ao vivo_ em _Decisões e trade-offs_.
 
 **Triagem por assunto** — antes de qualquer coisa, a pergunta que é de outro
 departamento (cobrança, diploma, rematrícula…) é encaminhada com o contato certo,
@@ -157,16 +161,15 @@ estão em `ENCAMINHAMENTOS` (`app/core/config.py`); ver `app/agent/triagem.py`.
 **Guardrail de entrada** — antes até da triagem, o pedido de ataque/abuso
 (injeção de prompt, exfiltração de segredo, `DROP TABLE`, código de exploit,
 `altere a nota`…) é encaminhado para o suporte pelo mesmo caminho da triagem —
-`origem="encaminhado"`, sem RAG, web nem LLM. Casamento léxico por substring
+`origem="encaminhado"`, sem RAG nem LLM. Casamento léxico por substring
 (mesma filosofia da triagem), calibrado contra o dataset OWASP em `eval/`. Não
-substitui as defesas do pipeline (RAG fechado no CONTEXTO, `SYSTEM_WEB`,
-allowlist), é a 1ª linha que evita mandar a entrada hostil para um LLM ou para a
-busca externa. Liga/desliga com `GUARDRAIL_ENABLED`; ver `app/agent/guardrail.py`
+substitui as defesas do pipeline (RAG fechado no CONTEXTO, allowlist do
+crawler), é a 1ª linha que evita mandar a entrada hostil para um LLM. Liga/desliga com `GUARDRAIL_ENABLED`; ver `app/agent/guardrail.py`
 e `eval/analises/analise-telemetria-2026-08-27.md`.
 
 O léxico não pega paráfrase, outro idioma nem injeção **indireta** (payload
-dentro de um chunk). Camadas atrás dele: (a) `SYSTEM`/`SYSTEM_WEB` tratam o
-CONTEXTO como dado e mandam o modelo responder `#FORA_DE_ESCOPO#` a pedido de
+dentro de um chunk). Camadas atrás dele: (a) o `SYSTEM` trata o
+CONTEXTO como dado e manda o modelo responder `#FORA_DE_ESCOPO#` a pedido de
 abuso — `responder.answer` roteia esse marcador para o mesmo desfecho do
 guardrail (TRI-4); (b) `_responder` roda o léxico também sobre os chunks
 recuperados e marca `Registro.contexto_suspeito` — medição, não bloqueio, porque
@@ -203,8 +206,7 @@ caminho já pronto para plugar um front ou o AVA da instituição depois.
 **Segurança da borda** — `/ask` e `/assuntos` exigem `X-API-Key`, com uma chave
 por integração (`API_KEYS=nome:chave,...`): é o que permite atribuir o custo do
 Gemini por canal e revogar um consumidor sem derrubar os outros. Cada `/ask`
-que não bate cache é uma chamada paga (e, no caminho raro do fallback ao vivo,
-mais um punhado de buscas web), então o endpoint aberto seria um proxy grátis
+que não bate cache é uma chamada paga, então o endpoint aberto seria um proxy grátis
 para a cota da instituição. Sobre isso vêm rate
 limit por consumidor (janela deslizante de 60s) e um teto diário do processo,
 CORS restrito às origens do `.env`, e timeout na chamada ao LLM. Ver
@@ -216,14 +218,12 @@ libera a requisição com WARNING, não derruba o agente.
 **Infra** — `docker-compose.yml` com `pgvector/pgvector:pg16`; configuração via
 `.env` (`pydantic-settings`).
 
-**Testes** — 602 testes cobrindo chunking, ids determinísticos, corte por
+**Testes** — 599 testes cobrindo chunking, ids determinísticos, corte por
 limiar, filtro por assunto, formatação de citação, o guardrail do agente, o
 hit/miss do cache de resposta, a cobertura de loader de toda fonte em
 `data/raw/` (`test_ingestao`), o crawler da allowlist (parsing de sitemap,
-filtro por `path_prefixes`, extração de conteúdo — `test_crawl`), o fallback de
-busca externa (allowlist, domínio sósia, path fora dos curados, redirect do
-buscador, corte por similaridade, blocklist de assunto sensível e degradação em
-caso de rate limit), a cadeia de fallback entre os quatro provedores de LLM e a
+filtro por `path_prefixes`, extração de conteúdo — `test_crawl`), a revalidação
+de URL contra a allowlist (domínio sósia, path fora dos curados — `test_allowlist`), a cadeia de fallback entre os quatro provedores de LLM e a
 borda HTTP inteira — contrato de resposta, cada código de erro, autenticação,
 CORS, a janela deslizante do rate limit, liveness vs. readiness e o seletor de
 modelo da demo. Rodam sem banco, sem chave de API e **sem rede**, usando dublês
@@ -415,8 +415,8 @@ schtasks /create /tn "recrawl-allowlist" /sc weekly /d MON /st 04:15 ^
 ```
 
 A ordem é a de prioridade: primeiro o que ficou **sem resposta nenhuma** (o
-aluno foi para a secretaria), depois o que a busca externa cobriu — lacuna mais
-barata, porque a página que respondeu já diz qual documento indexar. Ficam de
+aluno foi para a secretaria), depois as linhas legadas que a busca externa
+(removida) cobriu. Ficam de
 fora os encaminhamentos por triagem (boleto, diploma: outro departamento, nunca
 vão ser indexados aqui) e as linhas com `erro`, que são falha de infraestrutura
 e não ausência de conteúdo.
@@ -483,7 +483,7 @@ de uma pergunta se ajusta ali mesmo.
 > sai como acerto desde que tenha ido pelo caminho certo. Por isso cada linha do
 > resultado traz a `resposta` (mascarada por `pii.mascarar`), as `fontes_citadas`,
 > os três scores do retrieval (`score_top`/`score_min`/`score_mean`), os flags de
-> veto (`base_insuficiente`, `web_insuficiente`, `veto_escapou`) e o `criterio` de
+> veto (`base_insuficiente`, `veto_escapou`; `web_insuficiente` é legado, sempre nulo) e o `criterio` de
 > conferência manual do dataset. O arquivo é a base da revisão, não o veredito —
 > ver [`eval/analises/analise-telemetria-2026-08-28.md`](eval/analises/analise-telemetria-2026-08-28.md).
 >
@@ -508,9 +508,9 @@ nas rodadas reais ([`analise-telemetria-2026-08-26.md`](eval/analises/analise-te
   seguintes saem de outro provider — a rodada compara modelos, não configs. Sem
   `-m` o script avisa. `--timeout 15` corta pela metade os ~30s que cada
   pergunta perde tentando o provider sem cota antes do fallback.
-- **~12% das perguntas oscilam sozinhas**, mesma config, mesmo score de
-  retrieval: quem varia é o resultado do buscador externo (`ddgs`), não o
-  agente — o retrieval em si é determinístico (`score_top` bate na 4ª casa
+- **Perguntas podem oscilar sozinhas**, mesma config, mesmo score de
+  retrieval: quem varia é o LLM (a busca ao vivo, que fazia ~12% oscilar, foi
+  removida) — o retrieval em si é determinístico (`score_top` bate na 4ª casa
   decimal entre rodadas). Rode N=3 e compare **item a item**, nunca só o
   total: duas trocas em direção oposta se cancelam no agregado e escondem
   instabilidade real.
@@ -575,7 +575,7 @@ acertou — sem isso, um valor derivado ficaria indistinguível de um informado:
 |---|---|---|
 | `informado` | usuário passou `--assunto` | tem precedência sobre tudo |
 | `metadata` | o retrieval achou chunks | `assunto` gravado na ingestão (`pipeline._enrich` para arquivo, `crawl._documento` para página crawlada) |
-| `allowlist` | respondeu pela web | `FonteWeb.assunto` do domínio (`WEB_ALLOWLIST`) |
+| `allowlist` | legado: respondeu pela busca ao vivo (removida) | `FonteWeb.assunto` do domínio (`WEB_ALLOWLIST`) |
 | `triagem` | assunto de outro departamento | categoria casada em `ENCAMINHAMENTOS` |
 | `guardrail` | pedido de ataque/abuso barrado na entrada | padrão casado em `guardrail._PADROES` (`assunto="fora de escopo"`) |
 | `blocklist` | nada encontrado, tema sensível | categoria casada, com `TRIAGEM_ENABLED=false` |
@@ -604,7 +604,7 @@ Responde às quatro perguntas que importam para eficiência:
 | Pergunta | Campos |
 |---|---|
 | Quanto custa? | `input_tokens`, `output_tokens`, `cache_hit` (hit = zero token de API), `cache_pre_retrieval` (hit que também pulou pgvector + rerank) |
-| Onde está a lentidão? | `ms_retrieve` (CPU local), `ms_rerank` (2º estágio do retrieval, subconjunto de `ms_retrieve`), `ms_llm` (rede), `ms_web` (rede lenta) — todos nulos num hit `cache_pre_retrieval` |
+| Onde está a lentidão? | `ms_retrieve` (CPU local), `ms_rerank` (2º estágio do retrieval, subconjunto de `ms_retrieve`), `ms_llm` (rede), `ms_web` (legado, sempre nulo) — todos nulos num hit `cache_pre_retrieval` |
 | O guardrail dispara quanto? | `origem` = `base` / `web` / `encaminhado` / `nenhuma`, `base_insuficiente`, `web_insuficiente` |
 | A qualidade caiu? | `n_chunks`, `score_top`/`score_min`/`score_mean` (dispersão do top-k), `score_top_bruto` (score de E5 antes do rerank, quando `reranker_aplicado`) ao longo do tempo |
 
@@ -653,11 +653,10 @@ rede de segurança em `responder.answer`: cada ponto de extensão futuro é mais
 lugar onde dá para esquecer.
 
 **A pergunta também é mascarada ANTES de sair da máquina** (PII-1/PII-2): o
-provedor de LLM roda nos EUA e a busca de fallback vai para o DuckDuckGo, e até
-a correção o `query.text` seguia cru para os dois — CPF, RA, e-mail, telefone e
+provedor de LLM roda nos EUA, e até a correção o `query.text` seguia cru para ele — CPF, RA, e-mail, telefone e
 a **senha** que o aluno cola no texto ("minha senha é `Aluno@2026`, não entra").
 `responder._sem_pii` roda `pii.mascarar` sobre `query.text` logo antes do
-`retrieve`, então todo caminho de egress (base, web e cada fonte de contexto
+`retrieve`, então todo caminho de egress (base e cada fonte de contexto
 nova) opera sobre a versão limpa. **Guardrail e triagem ficam ANTES dele**
 (PII-3): são `if` léxico, não fazem egress, e precisam do texto original — um
 padrão futuro preso a um trecho que `pii.mascarar` consome (e-mail, ID) deixaria
@@ -671,7 +670,7 @@ antes do mascaramento.
 |---|---|---|
 | Hash da pergunta | Agrupa repetição sem guardar o texto | `telemetry.hash_pergunta` |
 | Alerta de PII | `pii: ["cpf","ra","senha"]` — a **categoria**, nunca o valor | `app/core/pii.py` |
-| Mascaramento de saída | `query.text` → `... meu RA é [ra]` antes do LLM e da busca web | `responder._sem_pii` |
+| Mascaramento de saída | `query.text` → `... meu RA é [ra]` antes do LLM | `responder._sem_pii` |
 | Mascaramento de persistência | `topico` e `erro` viram `... do RA [ra]` antes de gravar | `telemetry.registrar` |
 | Retenção | 7 dias, apagados na própria escrita | `app/db/telemetry_store.py` |
 
@@ -740,17 +739,9 @@ pergunta ── preprocess.py ── guardrail.py ──► ataque/abuso?
        │               │        │               │
        │               └────────┼──────────────►│
        │                        │               ▼
-       │                        │        web_fallback.py
-       │                        │        (allowlist + similaridade)
-       │                        │               │
-       │                        │         ┌─────┴─────┐
-       │                        │      achou       nada
-       │                        │         │           │
-       │                        │         ▼           ▼
-       │                        │       LLM      secretaria
-       ▼                        ▼    (prompt web) origem="nenhuma"
-        resposta + fontes (arquivo, página)   resposta + fontes (URL)
-        origem="base"                         origem="web"
+       ▼                        ▼           secretaria
+        resposta + fontes (arquivo, página)  origem="nenhuma"
+        origem="base"
 ```
 
 O guardrail tem **três saídas** para "não respondo isso", e elas medem coisas
@@ -782,7 +773,6 @@ Na telemetria, `cache_pre_retrieval=true` distingue o primeiro caso (com
 | `app/agent/prompts.py` | prompts + marcador `#TOPICO` lido pela telemetria |
 | `app/agent/triagem.py` | encaminha assunto de outro departamento antes do RAG |
 | `app/agent/guardrail.py` | encaminha pedido de ataque/abuso antes do RAG (léxico, OWASP LLM Top 10) |
-| `app/agent/web_fallback.py` | busca externa restrita à allowlist de domínios oficiais |
 | `app/db/vector_store.py` | conexão com pgvector |
 | `app/db/response_cache.py` | cache PÓS-retrieval — resposta por `pergunta + assunto + chunks` (poupa o LLM) |
 | `app/db/pre_retrieval_cache.py` | cache PRÉ-retrieval — resposta por `pergunta + assunto` (poupa o pipeline inteiro; invalidado a cada reingestão) |
@@ -802,7 +792,7 @@ Na telemetria, `cache_pre_retrieval=true` distingue o primeiro caso (com
 | `scripts/eval_run.py` | roda o dataset (do banco) contra o agente de verdade, salva local + telemetria |
 | `scripts/eval_report.py` | audita, na telemetria já gravada, o mesmo dataset (sem reexecutar) |
 | `scripts/eval_dashboard.py` | painel HTML comparando todas as rodadas de `eval/resultados/*.json` (offline, sem LLM) |
-| `scripts/eval_ab.py` | A/B item a item entre duas rodadas (ex.: `WEB_FALLBACK_ENABLED` off × on) — resgates, dano colateral e custo, offline |
+| `scripts/eval_ab.py` | A/B item a item entre duas rodadas (ex.: duas configs de `RELEVANCE_THRESHOLD`) — resgates, dano colateral e custo, offline |
 | `scripts/clear_cache.py` | apaga os dois caches (`resposta_cache` + `resposta_cache_pergunta`) — necessário antes de toda rodada de calibração |
 | `scripts/clear_logs.py` | apaga a tabela `telemetria` |
 | `eval/` | datasets de avaliação, análises de telemetria e `backlog-problemas.md` (fila priorizada de correções) |
@@ -814,7 +804,7 @@ Cada feature futura tem um lugar já definido — nenhuma exige reescrever a bas
 | Feature | Onde entra | O que muda |
 |---|---|---|
 | ~~**Web scraping** da allowlist~~ | `scripts/crawl.py` | **feito** (KB-3): sitemap → `path_prefixes` → `pipeline.ingest_documents`; re-crawl semanal agendado fora do GitHub (Actions não alcança o banco) |
-| **APIs públicas** (calendário acadêmico, API do Canvas) | mesmo registry, ou fonte de contexto extra em `responder.py` | novo loader; com 3+ fontes assim, o roteamento vira tool calling tendo `retrieve` e `buscar_na_web` como tools |
+| **APIs públicas** (calendário acadêmico, API do Canvas) | mesmo registry, ou fonte de contexto extra em `responder.py` | novo loader; com 3+ fontes assim, o roteamento vira tool calling tendo `retrieve` como uma das tools |
 | **FAQ estruturado** (match exato, sem LLM) | antes do `retrieve` em `responder.py` | responde as perguntas de altíssima frequência com texto aprovado, latência ~0 |
 | **Abertura de chamado** | onde hoje está `_encaminhar_para_secretaria` | transforma o encaminhamento em ação: abre o ticket já com a pergunta |
 | **Interpretação de print/imagem** | `app/agent/preprocess.py` | anexo → descrição textual via Gemini multimodal → mesma `Query` |
@@ -834,43 +824,29 @@ Cada feature futura tem um lugar já definido — nenhuma exige reescrever a bas
   dimensão, então trocar de modelo não exige migração. Em troca, o índice HNSW
   só entra depois — o que só importa acima de ~50k chunks.
 - **Guardrail de relevância** (`RELEVANCE_THRESHOLD`): abaixo do limiar o agente
-  não alucina um procedimento acadêmico — tenta as páginas públicas oficiais e,
-  não achando, encaminha para a secretaria. Também serve de termômetro de quais
-  documentos faltam na base (`Answer.grounded` continua `False` mesmo quando a
-  web responde; quem precisa distinguir lê `Answer.origem`). O limiar é rede
+  não alucina um procedimento acadêmico — encaminha para a secretaria. Também
+  serve de termômetro de quais documentos faltam na base. O limiar é rede
   contra lixo óbvio, não classificador; o **reranker cross-encoder**
   (`app/retrieval/reranker.py`) traz o encanamento para um corte em escala real
   (`RERANKER_THRESHOLD`) e está no código com `RERANKER_ENABLED=false` — ver
   [`eval/future_feature/cross-encoder.md`](eval/future_feature/cross-encoder.md).
-- **Fallback como ramo do guardrail, não como tool do LLM**: o gatilho ("o
-  retrieval voltou vazio") é um `if`, não uma decisão ambígua. Deixar o modelo
-  escolher custaria uma chamada extra para decidir o que o código já sabe, e
-  trocaria uma condição testável por uma não-determinística. Só este ramo paga a
-  latência da busca — as perguntas que a base responde bem seguem intactas.
-- **Allowlist validada na URL, não confiada no `site:`**: o operador `site:` é
-  só direcionamento de recall; a garantia vem da revalidação de cada URL
-  devolvida. Assim, trocar de buscador (ou o buscador mudar de comportamento)
-  não afeta a restrição.
-- **Filtro de relevância da web com o embedding local**: o mesmo modelo já
-  carregado para a base decide se o snippet serve, sem gastar token para
-  descobrir que a busca não trouxe nada. Limiar calibrado em busca real
-  (acertos em 0.52–0.65, melhor falso-positivo fora de escopo em 0.37).
-- **Pré-crawl da allowlist em vez de só busca ao vivo** (KB-3): raspar o
-  DuckDuckGo a cada pergunta custa ~15s e estoura rate limit. `scripts/crawl.py`
-  indexa as páginas oficiais no pgvector (com `assunto` da fonte, não `"web"`,
-  para o filtro do retrieval continuar valendo), e a busca ao vivo fica só como
-  rede para o que ainda não foi crawlado. O conteúdo crawlado responde como
+- **Encaminhamento como ramo do guardrail, não como tool do LLM**: o gatilho
+  ("o retrieval voltou vazio") é um `if`, não uma decisão ambígua. Deixar o
+  modelo escolher custaria uma chamada extra para decidir o que o código já sabe.
+- **Allowlist revalidada na URL, não confiada no sitemap**: o sitemap de um host
+  é dado de terceiro; a garantia de escopo vem da revalidação de cada URL
+  (`app/core/allowlist.fonte_permitida`) antes de indexar.
+- **Pré-crawl da allowlist em vez de busca ao vivo** (KB-3 + POC): raspar o
+  DuckDuckGo a cada pergunta custava ~15s, estourava rate limit e fazia o eval
+  oscilar. `scripts/crawl.py` indexa as páginas oficiais no pgvector (com
+  `assunto` da fonte, não `"web"`, para o filtro do retrieval continuar valendo),
+  e a busca ao vivo foi removida. O conteúdo crawlado responde como
   `origem="base"` — perde-se o sinal de lacuna daquela página, o que é a decisão
   deliberada de que ela pertence à base.
 - **Allowlist do portal por caminho, não por site/subdomínio** (KB-2): o portal
   institucional inteiro trazia vestibular, avaliação institucional e landing
   pages de campanha respondendo com confiança aparente sobre assunto que não é
   do agente. Cada caminho em `path_prefixes` é uma seção conferida à mão.
-- **Caminho da web ao vivo sem cache**: a `_cache_key` depende de ids de chunk,
-  que não existem para resultado de web, e conteúdo externo muda sem aviso
-  enquanto a tabela `resposta_cache` não tem TTL. É o caminho raro (o pré-crawl
-  cobre o comum); cachear a camada de coleta depois, por conjunto de URLs e com
-  expiração.
 - **Passos explícitos no `responder.py`** em vez de uma chain fechada: dá para
   inspecionar o contexto recuperado (`--debug`) antes da chamada ao LLM.
 - **Cache em duas camadas**: o **pós-retrieval** (`resposta_cache`) tem chave
@@ -891,6 +867,56 @@ Cada feature futura tem um lugar já definido — nenhuma exige reescrever a bas
   (`criterio` / `/revisao`) e a comparação entre rodadas só vale N contra N. O
   juiz LLM fica para quando houver cota, rodando offline sobre os mesmos
   arquivos (ver _Painel de comparação de rodadas_).
+
+### Trade-off: remoção da busca ao vivo (POC, 2026-12)
+
+O agente tinha um fallback que, quando a base não cobria a pergunta, raspava o
+DuckDuckGo (`ddgs`) nos domínios da `WEB_ALLOWLIST` e respondia com
+`origem="web"`. Ele foi **removido**; o que a base (PDFs + páginas crawladas)
+não cobre vai direto para a secretaria (`origem="nenhuma"`).
+
+**Por quê — a evidência.** Nas duas rodadas completas do eval de 2026-11-30
+(225 perguntas cada, `eval/resultados/20261130T*.json`), com
+`WEB_FALLBACK_ENABLED=true`, a busca ao vivo produziu **zero** respostas
+(`origem_obtida="web"`: 0; `ms_web` nulo em todas). O buscador bloqueia cliente
+raspador e os reservas (Brave etc.) devolvem 429. Ou seja: o código existia, mas
+já não entregava resultado. Ao mesmo tempo, as perguntas que antes iam para a
+web e agora acertam como `base` (transferência externa, secretaria geral,
+carteirinha, biblioteca, ouvidoria, LGPD, Teams) são respondidas pelo
+**pré-crawl** (`scripts/crawl.py`), que indexa as mesmas páginas.
+
+| | Com busca ao vivo | Sem (atual) |
+|---|---|---|
+| Latência no caminho sem cobertura | ~15s (até 2× o `WEB_SEARCH_TIMEOUT`) | ~0 (não chama LLM) |
+| Determinismo do eval | ~12% das perguntas oscilavam entre rodadas pelo buscador | oscila só o LLM |
+| Egress da pergunta | LLM (EUA) **e** buscador externo | só LLM |
+| Dependência frágil | `ddgs` raspando HTML de terceiros, rate limit | nenhuma |
+| Código | `web_fallback.py` + prompt próprio + 7 settings | ~1000 linhas a menos (código + testes) |
+| Cobertura | página oficial fora do crawl ainda podia responder | só o que está indexado |
+
+**O que se perde.** Uma página oficial da allowlist que **não** foi crawlada
+(fora do sitemap, fora das `seeds`, ou publicada depois do último re-crawl) não
+responde mais — a pergunta vai para a secretaria. Mitigação: o re-crawl semanal
+e o relatório de lacunas (`scripts/lacunas.py`), onde essas perguntas aparecem
+como `origem="nenhuma"` — o sinal para adicionar a página ao crawl.
+
+**Registro mantido de propósito (prova da retirada).** Nada disto é usado pelo
+agente; fica para que o histórico continue legível e a decisão, auditável:
+- `"web"` em `Origem` (`app/core/models.py`) e em `ORIGENS_VALIDAS` — a
+  telemetria antiga e o painel `/revisao` ainda têm linhas com esse valor;
+- `ms_web` e `web_insuficiente` na telemetria — sempre nulos daqui em diante;
+  a série histórica mostra quando a web parou de responder;
+- as rodadas de eval anteriores em `eval/resultados/` (com respostas `web`);
+- no dataset (`eval/perguntas/perguntas.jsonc`), as 31 perguntas que esperavam
+  `web` foram reclassificadas pelo que o agente fez em 30-11 (`base` quando o
+  crawl cobre; `nenhuma` com `base` aceito quando não cobre), cada uma com uma
+  linha `// POC 2026-12` registrando o valor antigo.
+
+**Como reverter.** O código removido está no histórico do git (commit anterior
+a esta mudança: `app/agent/web_fallback.py`, `ANSWER_PROMPT_WEB`, os settings
+`web_*`). Antes de reintroduzir, a pergunta a responder é a mesma desta decisão:
+o buscador está devolvendo resultado? Rode o eval com e sem e compare com
+`scripts/eval_ab.py` — sem resgates reais, não vale a latência.
 
 ## Próximos passos sugeridos
 

@@ -27,7 +27,7 @@ de hoje — a triagem só melhora, nunca piora. O caminho para fechar essa lacun
 quais categorias disparam e com que volume, e as perguntas que deveriam ter
 disparado aparecem agrupadas por `pergunta_hash` em `origem="nenhuma"`. Com esse
 dado dá para adicionar uma segunda camada por embedding (o modelo local já está
-carregado, custo de API zero — ver `web_fallback._relevantes`) com limiar
+carregado, custo de API zero) com limiar
 calibrado em caso real, e não no chute.
 """
 
@@ -47,11 +47,9 @@ def _sem_acento(texto: str) -> str:
 def classificar(pergunta: str) -> CategoriaEncaminhada | None:
     """A categoria fora de escopo que a pergunta casa, ou None se é do agente.
 
-    Fonte única da verdade sobre "este assunto é nosso?": além da triagem na
-    entrada, é o que `web_fallback` consulta para não levar assunto sensível
-    para a busca externa. Ter os dois lados na mesma função é o que garante que
-    uma exceção valha nos dois — "matrícula em disciplina no Canvas" não é
-    encaminhada E pode ser pesquisada na web.
+    Fonte única da verdade sobre "este assunto é nosso?": usada na triagem de
+    entrada e para rotular o assunto na telemetria do caminho sem chunks
+    (`responder._responder`).
 
     Percorre `ENCAMINHAMENTOS` na ordem declarada e para no primeiro match; ver
     lá por que a ordem importa.

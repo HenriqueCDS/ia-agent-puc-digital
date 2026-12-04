@@ -1,12 +1,12 @@
 """Crawler da WEB_ALLOWLIST — sobe as páginas oficiais curadas para o pgvector.
 
 Por que existe (KB-3, ver eval/analises/kb-3-melhorar-fallback-na-base.md): o
-fallback ao vivo (`app/agent/web_fallback.py`) raspa o DuckDuckGo a CADA pergunta
-que a base não cobre — ~15s, sujeito a rate limit. Este comando pré-indexa o
-conteúdo das páginas da allowlist uma vez (e no re-crawl semanal), então a mesma
-pergunta passa a ser respondida pelo RAG normal (~300ms, `grounded=True`,
-cacheável). O fallback ao vivo continua no código, só como último recurso para
-quando nem o conteúdo crawlado cobre.
+antigo fallback ao vivo raspava o DuckDuckGo a CADA pergunta que a base não
+cobria — ~15s, sujeito a rate limit. Este comando pré-indexa o conteúdo das
+páginas da allowlist uma vez (e no re-crawl semanal), então a mesma pergunta é
+respondida pelo RAG normal (~300ms, `grounded=True`, cacheável). Com o crawler
+cobrindo a allowlist, a busca ao vivo foi removida (POC): o que nem a base nem o
+conteúdo crawlado cobrem vai para a secretaria.
 
     python -m scripts.crawl                     # todas as fontes com sitemap
     python -m scripts.crawl --host puc-campinas.edu.br
@@ -44,7 +44,7 @@ import typer
 from bs4 import BeautifulSoup
 from langchain_core.documents import Document
 
-from app.agent.web_fallback import fonte_permitida
+from app.core.allowlist import fonte_permitida
 from app.core.config import WEB_ALLOWLIST, FonteWeb
 from app.db.pre_retrieval_cache import clear_pre_retrieval_cache
 from app.db.vector_store import delete_by_source, get_vector_store, list_web_sources

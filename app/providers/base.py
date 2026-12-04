@@ -243,8 +243,8 @@ class LLMProvider(ABC):
     `generate(prompt, contexto) -> str`, porque este projeto já tem dois
     contratos estabelecidos que uma assinatura de string quebraria:
 
-    * `app/agent/responder.py` escolhe entre TRÊS templates de prompt
-      (`ANSWER_PROMPT`, `ANSWER_PROMPT_ALTA_CONFIANCA`, `ANSWER_PROMPT_WEB`) e
+    * `app/agent/responder.py` escolhe o template de prompt
+      (`ANSWER_PROMPT`) e
       já monta o contexto com `_format_context`. Receber `(prompt, contexto)`
       cru significaria mover essa escolha para cá — que é justamente a "lógica
       de guardrail existente" que não deve mudar.

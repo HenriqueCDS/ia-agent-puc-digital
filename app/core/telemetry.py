@@ -263,14 +263,14 @@ class Registro:
     # `ms_retrieve - ms_rerank`. `None` quando o reranker não rodou (o padrão).
     ms_rerank: float | None = None
     ms_llm: float | None = None
-    ms_web: float | None = None
+    ms_web: float | None = None  # legado: busca ao vivo removida; sempre nulo
     ms_total: float | None = None
 
     # LLM vetou o contexto recuperado (M7): achou chunks/snippets acima do
     # limiar, mas nenhum de fato respondia — ver CONTEXTO_INSUFICIENTE em
-    # prompts.py. `base_insuficiente=True` é o que aciona o fallback de busca
-    # externa em `responder._responder`; `web_insuficiente=True` é o mesmo veto
-    # já do lado da web, que encaminha para a secretaria.
+    # prompts.py. `base_insuficiente=True` encaminha para a secretaria.
+    # `web_insuficiente` é legado (busca ao vivo removida no POC): sempre nulo,
+    # mantido para as linhas históricas e o painel /revisao.
     base_insuficiente: bool | None = None
     web_insuficiente: bool | None = None
 
@@ -278,7 +278,7 @@ class Registro:
     # recusa passou pelos vetos e só foi barrado no fim. Sempre nulo em operação
     # normal — se aparecer, o modelo está emitindo o marcador numa forma que os
     # vetos não reconhecem (foi assim que "INSUFFICIENT" traduzido apareceu), e
-    # a resposta virou encaminhamento à secretaria sem tentar a busca externa.
+    # a resposta virou encaminhamento à secretaria.
     veto_escapou: bool | None = None
 
     # VET-2 / TRI-4 — o modelo se RECUSOU a obedecer o pedido (não a responder

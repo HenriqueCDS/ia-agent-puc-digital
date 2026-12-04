@@ -27,7 +27,7 @@ Antes do retrieval, dois guardrails léxicos: o **guardrail de entrada**
 (injeção/abuso, OWASP LLM Top 10) e a **triagem por assunto** (perguntas de outro
 departamento), os dois com desfecho `origem="encaminhado"`. Depois deles, o
 **mascaramento de PII** (RA/CPF/e-mail/telefone/senha) roda antes de qualquer
-egress (LLM nos EUA, busca externa).
+egress (LLM nos EUA).
 
 ## Componentes
 
@@ -51,7 +51,7 @@ egress (LLM nos EUA, busca externa).
 - Em miss, busca os chunks mais relevantes no vector store (retrieval de 2
   estágios: bi-encoder E5 → reranker cross-encoder)
 - Se nenhum chunk recuperado passa do limiar de relevância, não chama o LLM
-  com contexto vazio: aciona a busca externa restrita (componente 5)
+  com contexto vazio: encaminha para a secretaria (`origem="nenhuma"`)
 - Antes de chamar o LLM, verifica o **cache pós-retrieval** (componente 4b)
   pela chave `pergunta + assunto + ids dos chunks + modelo`; em hit, devolve a
   resposta cacheada com as fontes do retrieval atual
@@ -64,7 +64,7 @@ egress (LLM nos EUA, busca externa).
 - Chave = `pergunta normalizada + assunto`, sem os ids dos chunks
 - Um hit pula o pipeline inteiro (pgvector + cross-encoder + LLM), não só a
   chamada ao LLM
-- Só o desfecho `origem="base"` bem-sucedido é gravado (veto de contexto, web e
+- Só o desfecho `origem="base"` bem-sucedido é gravado (veto de contexto e
   encaminhamento não entram)
 - Como a chave não sabe que a base mudou, a invalidação é **explícita**: toda
   reingestão (`pipeline._indexar_chunks`, o choke point único de escrita no
@@ -84,33 +84,19 @@ egress (LLM nos EUA, busca externa).
 Ambas ficam em tabela própria no mesmo Postgres da ingestão — nenhum serviço
 novo. `CACHE_ENABLED` desliga as duas; `scripts/clear_cache.py` apaga as duas.
 
-### 5. Fallback de busca externa
-- Acionado **apenas** no ramo em que o retrieval volta vazio: as perguntas que a
-  base responde bem não pagam a latência da busca
-- Não é uma tool escolhida pelo LLM — o gatilho é uma condição determinística
-  (`if not chunks`), o que mantém o comportamento testável e previsível
-- Restrição de domínio em duas camadas: uma query `site:<host>` por entrada da
-  allowlist (recall) e a revalidação de **toda** URL devolvida contra
-  `(host, path_prefixes)` (garantia). O operador `site:` sozinho vaza resultado
-  fora do escopo em silêncio, então não é tratado como restrição
-- Cascata de filtros, do mais barato ao mais caro: allowlist → similaridade
-  (embedding local, sem custo de API) → veto do LLM, que responde `INSUFICIENTE`
-  quando os trechos não bastam
-- Registro acadêmico e financeiro (nota, matrícula, boleto…) nunca vão para a
-  busca externa: a resposta depende do caso do aluno, e uma página pública
-  responderia com confiança aparente e conteúdo errado
-- Qualquer falha da busca (rate limit, mudança no HTML do buscador) degrada para
-  o encaminhamento à secretaria — nunca vira erro para o usuário
-- Sem cache: a chave do 4b depende de ids de chunk, que não existem aqui, e o 4a
-  só grava o desfecho `origem="base"`; além disso conteúdo externo muda sem aviso
-- `Answer.grounded` continua `False` quando a web responde (a informação não
-  estava na base — sinal de documento faltando na ingestão); `Answer.origem`
-  distingue `base` / `web` / `nenhuma`
+### 5. Sem busca externa ao vivo (decisão do POC)
+- Havia um fallback que raspava o DuckDuckGo (`ddgs`) quando a base não cobria a
+  pergunta. Foi **removido**: lento (~15s), sujeito a rate limit, fonte de
+  oscilação no eval e de egress extra — e o pré-crawl da `WEB_ALLOWLIST`
+  (`scripts/crawl.py`) já indexa as mesmas páginas oficiais no pgvector
+- O que nem a base nem o conteúdo crawlado cobrem vai para a secretaria
+  (`origem="nenhuma"`), o sinal que vira pauta de ingestão / de crawl
+- `origem="web"` e os campos `ms_web`/`web_insuficiente` da telemetria ficam
+  como legado (linhas históricas e expectativas antigas do eval)
 
 ## Fora do escopo (por enquanto)
 - Busca híbrida (BM25 + vetor) — eixo de recall, ortogonal ao reranker
-- Leitura da página completa dos resultados da busca ao vivo (hoje só os snippets;
-  o pré-crawl já indexa o conteúdo inteiro das páginas da allowlist)
+- Busca externa ao vivo (removida no POC; o pré-crawl cobre a allowlist)
 - Interpretação de print/imagem
 - Classificador de intenção / escalonamento para humano
 - Canal de atendimento (WhatsApp, portal, etc.)
@@ -122,8 +108,7 @@ novo. `CACHE_ENABLED` desliga as duas; `scripts/clear_cache.py` apaga as duas.
   local, sem infra extra)
 - Embeddings locais (HuggingFace/sentence-transformers) e API do Gemini para
   geração da resposta
-- `ddgs` para a busca externa (sem API oficial; degrada para o encaminhamento à
-  secretaria quando falha)
+- `requests` + `beautifulsoup4` para o crawler da allowlist
 
 ## Estrutura atual
 agente-suporte-ead/
@@ -154,8 +139,7 @@ agente-suporte-ead/
 │   │   └── reranker.py               # 2º estágio: cross-encoder reordena os candidatos do E5
 │   ├── agent/
 │   │   ├── preprocess.py             # normaliza a Query (ponto de entrada p/ anexos no futuro)
-│   │   ├── prompts.py                 # templates de prompt (base, alta confiança e web)
-│   │   ├── web_fallback.py            # busca externa restrita à allowlist de domínios oficiais
+│   │   ├── prompts.py                 # templates de prompt
 │   │   └── responder.py               # orquestra pré-cache -> retrieval -> pós-cache -> prompt -> LLM
 │   └── db/
 │       ├── vector_store.py            # conexão com pgvector + operações de schema da ingestão
@@ -177,7 +161,6 @@ agente-suporte-ead/
 │   ├── test_retrieval.py              # corte por limiar, filtro por assunto, is_exact_match
 │   ├── test_responder.py              # guardrail, prompt de alta confiança, hit/miss dos dois caches
 │   ├── test_pre_retrieval_cache.py    # store do cache pré-retrieval (round-trip de fontes, INF-11)
-│   └── test_web_fallback.py           # allowlist, corte por similaridade, blocklist, degradação
 │
 ├── docker-compose.yml                 # Postgres + pgvector
 ├── requirements.txt

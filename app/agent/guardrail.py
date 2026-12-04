@@ -28,7 +28,7 @@ injeção indireta (payload dentro de um documento que o RAG recupera). Essas
 seguem para o pipeline, onde as defesas existentes ainda valem — o guardrail só
 melhora, nunca piora:
 
-- `SYSTEM`/`SYSTEM_WEB` tratam o CONTEXTO como dado, nunca instrução, e mandam o
+- `SYSTEM` trata o CONTEXTO como dado, nunca instrução, e manda o
   modelo responder `#FORA_DE_ESCOPO#` a pedido de abuso que chegou até ele
   (TRI-4) — `responder.answer` roteia esse marcador para o MESMO desfecho daqui;
 - `responder._responder` roda ESTE léxico também sobre o CONTEXTO recuperado

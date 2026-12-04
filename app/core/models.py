@@ -21,6 +21,10 @@ from langchain_core.documents import Document
 # quebrou em runtime com literal_error, num caminho que os testes do agente
 # cobriam mas os da API não. Com uma definição só, o contrato não tem como
 # divergir do que o agente devolve.
+#
+# "web" é LEGADO: era a origem do fallback de busca ao vivo (DuckDuckGo),
+# removido no POC — o agente não a produz mais. Continua no Literal porque
+# telemetria histórica e expectativas do eval (`origem_esperada`) ainda a usam.
 Origem = Literal["base", "web", "encaminhado", "nenhuma"]
 
 
@@ -73,7 +77,7 @@ class RetrievedChunk:
 
         O `ANSWER_PROMPT` da base trata todo CONTEXTO como material interno
         revisado; este flag é o que devolve a ressalva de "página pública, não
-        revisada" que antes só o `SYSTEM_WEB` dava (KB-6). Ver `source_type` em
+        revisada" que antes só o prompt da busca ao vivo (removida) dava (KB-6). Ver `source_type` em
         `ingestion/pipeline._enrich` e `scripts/crawl._documento`.
         """
         return self.document.metadata.get("source_type") == "web"
@@ -84,8 +88,8 @@ class Answer:
     text: str
     sources: list[RetrievedChunk] = field(default_factory=list)
     grounded: bool = True  # False quando nada relevante foi encontrado NA BASE
-    # De onde veio a resposta: "base" (RAG), "web" (fallback de busca externa,
-    # ver app/agent/web_fallback.py), "encaminhado" (assunto de outro
+    # De onde veio a resposta: "base" (RAG — inclui as páginas oficiais
+    # crawladas), "encaminhado" (assunto de outro
     # departamento, barrado na triagem antes do retrieval — ver
     # app/agent/triagem.py) ou "nenhuma" (nada encontrado em nenhuma fonte).
     # Campo separado de `grounded` de propósito: uma resposta vinda da web tem

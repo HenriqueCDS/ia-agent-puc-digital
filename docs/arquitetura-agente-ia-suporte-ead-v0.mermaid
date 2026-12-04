@@ -26,9 +26,8 @@ flowchart TB
         R_USEFUL{{"contexto útil\nda base?"}}
         R_CACHE2{{"cache\npós-retrieval?"}}
         R_LLM["LLM — cadeia de fallback (4 provedores)\ngemini → huggingface → groq → openrouter"]
-        R_WEB["web_fallback.py\nbusca ao vivo (rara) · DuckDuckGo\nrevalida allowlist → similaridade → veto do LLM"]
         R_ESCALATE(["encaminha → secretaria /\nsetor certo"])
-        R_ANSWER(["resposta + fontes + origem\nbase · web · encaminhado · nenhuma"])
+        R_ANSWER(["resposta + fontes + origem\nbase · encaminhado · nenhuma"])
 
         R_IN --> R_GUARD
         R_GUARD -- abuso --> R_ESCALATE
@@ -40,13 +39,11 @@ flowchart TB
         R_CACHE1 -- miss --> R_RETRIEVE
         R_RETRIEVE --> R_USEFUL
         R_USEFUL -- sim --> R_CACHE2
-        R_USEFUL -- não --> R_WEB
+        R_USEFUL -- não --> R_ESCALATE
         R_CACHE2 -- hit --> R_ANSWER
         R_CACHE2 -- miss --> R_LLM
         R_LLM -- "contexto serve" --> R_ANSWER
-        R_LLM -- "contexto insuficiente" --> R_WEB
-        R_WEB -- achou --> R_LLM
-        R_WEB -- nada --> R_ESCALATE
+        R_LLM -- "contexto insuficiente" --> R_ESCALATE
     end
 
     %% ===================== ARMAZENAMENTO =====================
@@ -89,7 +86,7 @@ flowchart TB
     classDef obs fill:#EFEAFB,stroke:#5B4B8A,stroke-width:1.4px,color:#2A2140;
 
     class ING_FILES,ING_WEB,ING_LOADER,ING_CHUNK,ING_EMBED ingest;
-    class R_IN,R_MASK,R_RETRIEVE,R_LLM,R_WEB process;
+    class R_IN,R_MASK,R_RETRIEVE,R_LLM process;
     class R_GUARD,R_TRIAGEM,R_CACHE1,R_USEFUL,R_CACHE2 decision;
     class DB_VEC,DB_CACHE,DB_TELE store;
     class R_ANSWER answer;

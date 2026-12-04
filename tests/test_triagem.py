@@ -118,10 +118,7 @@ def test_bolsa_academica_ou_de_pesquisa_nao_vai_para_a_cobranca(pergunta):
     """Regressão de 2026-08-26: "processo seletivo de bolsas de iniciação
     científica" era encaminhada para a cobrança em 1.3ms, sem tocar no RAG (ver
     eval/analise-telemetria-2026-08-26.md §5). IC, monitoria, pesquisa e
-    extensão são acadêmico/pesquisa — nada a ver com o setor financeiro.
-
-    Vale para os dois lados: `web_fallback` consulta a mesma `classificar`,
-    então estas também voltam a poder ser pesquisadas nos domínios oficiais."""
+    extensão são acadêmico/pesquisa — nada a ver com o setor financeiro."""
     assert classificar(pergunta) is None
 
 
@@ -310,19 +307,7 @@ def test_kill_switch_devolve_a_pergunta_para_o_rag(monkeypatch):
     assunto sensível ia ao RAG e só era rotulado no caminho `origem="nenhuma"`."""
     monkeypatch.setattr(responder.settings, "triagem_enabled", False)
     monkeypatch.setattr(responder, "retrieve", lambda q: [])
-    monkeypatch.setattr(responder.settings, "web_fallback_enabled", False)
 
     resultado = responder.answer(Query(text="Não recebi meu boleto"), llm=None)
 
     assert resultado.origem == "nenhuma"  # seguiu o fluxo antigo, não a triagem
-
-
-def test_assunto_encaminhado_nao_vai_para_a_busca_externa():
-    """Defesa em profundidade: mesmo chamando `buscar_na_web` direto (sem passar
-    pela triagem), assunto sensível não é pesquisado na web."""
-    from app.agent import web_fallback
-
-    assert web_fallback.assunto_bloqueado("Não recebi meu boleto") is True
-    assert web_fallback.termo_bloqueado("Não recebi meu boleto") == "financeiro"
-    # E a exceção de "matrícula" vale nos dois lados, pela mesma `classificar`.
-    assert web_fallback.assunto_bloqueado("matrícula em disciplina no Canvas") is False

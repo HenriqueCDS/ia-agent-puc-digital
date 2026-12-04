@@ -15,8 +15,8 @@ cai em `nenhuma` (secretaria); ligada, pode virar resposta `web`. O ganho é
 quantas perguntas são RESGATADAS (nenhuma/encaminhado → web, batendo o gabarito)
 menos as que a web respondeu ERRADO (roubou um caso de base/encaminhado).
 
-LIMITE HONESTO — a própria busca ao vivo é a fonte de não-determinismo do eval
-(~12% das perguntas oscilam pelo resultado do ddgs, ver o README). UMA rodada de
+LIMITE HONESTO — o LLM é fonte de não-determinismo do eval (a busca ao vivo,
+que fazia ~12% das perguntas oscilarem, foi removida). UMA rodada de
 cada lado engana: rode N≥3 por lado e olhe se o resgate se repete. Como todo o
 resto da suíte, isto compara ROTEAMENTO (origem), não a fidelidade da resposta.
 """
@@ -163,7 +163,7 @@ def main(
     typer.secho(
         f"\nVeredito: saldo líquido {net:+d} ({len(ganhos)} ganho(s), {len(perdas)} perda(s)); "
         f"{len(resgatadas)} resgate(s) de {foco}, {len(colateral)} dano(s) colateral(is). "
-        f"Rode N≥3 por lado antes de concluir — o ddgs faz ~12% oscilar.",
+        f"Rode N≥3 por lado antes de concluir — o LLM não é determinístico.",
         fg=typer.colors.CYAN, bold=True,
     )
 

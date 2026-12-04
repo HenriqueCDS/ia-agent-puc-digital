@@ -15,11 +15,12 @@ _logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class FonteWeb:
-    """Entrada da allowlist da busca externa (ver `app/agent/web_fallback.py`).
+    """Entrada da allowlist do crawler (ver `scripts/crawl.py`).
 
-    `termos` são palavras injetadas na query do DuckDuckGo para direcionar o
-    recall; `host`/`path_prefixes` são o que de fato *restringe*: toda URL
-    devolvida é revalidada contra eles antes de chegar ao LLM.
+    `host`/`path_prefixes` são o que *restringe*: toda URL descoberta (sitemap
+    ou seed) é revalidada contra eles (`app/core/allowlist.fonte_permitida`)
+    antes de ser indexada. `termos` é legado da antiga busca ao vivo (removida
+    no POC) e não é mais lido.
 
     `path_prefixes` é uma tupla: uma URL é aceita se o PATH dela começa por
     QUALQUER um dos prefixos. `("/",)` (o default) libera o host inteiro; uma
@@ -32,8 +33,7 @@ class FonteWeb:
     removida daqui como remoção intencional). Existe para host sem sitemap útil:
     `support.microsoft.com` declara um índice com 2266 sub-sitemaps (um por
     tópico×idioma) e `/pt-br/teams/` sozinho tem 777 URLs, quase nenhuma do caso
-    de uso do agente. Não afeta a busca ao vivo (`web_fallback` usa só
-    `host`/`path_prefixes`).
+    de uso do agente.
     """
 
     host: str
@@ -44,17 +44,15 @@ class FonteWeb:
     seeds: tuple[str, ...] = ()  # crawler: lista fechada de URLs, em vez de sitemap
 
 
-# Allowlist da busca externa: o conjunto FECHADO de páginas que o agente pode
-# consultar e citar quando a base indexada não cobre a pergunta (ver
-# `app/agent/web_fallback.py`). Fica no código, e não no .env, porque é regra de
+# Allowlist do crawler: o conjunto FECHADO de páginas públicas que o agente pode
+# indexar e citar (ver `scripts/crawl.py`). Fica no código, e não no .env, porque é regra de
 # segurança — cada host aqui é uma fonte que o agente passa a tratar como
 # oficial.
 #
 # REGRAS AO EDITAR:
 #
-# 1. UMA entrada por host. Cada `FonteWeb` vira uma query `site:<host>` no
-#    DuckDuckGo; o mesmo host repetido em 5 entradas dispara a mesma busca 5x e
-#    só acelera o rate limit do scraper. Um caminho específico (/pos/, /secretaria/)
+# 1. UMA entrada por host — o crawler lê o sitemap uma vez por entrada, e o
+#    prune trata cada entrada como dona das páginas do host. Um caminho específico (/pos/, /secretaria/)
 #    NÃO precisa de entrada própria: entra como mais um item de `path_prefixes`
 #    na entrada do host.
 #
@@ -69,8 +67,8 @@ class FonteWeb:
 #    (`#...`) — um valor como "/x/#y" nunca casa nada.
 #
 # 4. `assunto` casa com a PASTA em data/raw (`canvas`, `puc-digital`) ou é None.
-#    É o rótulo gravado na telemetria quando a web responde (`_assunto_da_web`) e
-#    o filtro de `_fontes_para`. Texto livre ("Pós Graduação", "Teams") polui o
+#    É gravado no metadata das páginas crawladas e vira o filtro do retrieval.
+#    Texto livre ("Pós Graduação", "Teams") polui o
 #    relatório de lacunas e quebra o filtro.
 #
 # 5. KB-2 — o portal institucional (`www.puc-campinas.edu.br`) NÃO entra inteiro.
@@ -163,8 +161,7 @@ WEB_ALLOWLIST: tuple[FonteWeb, ...] = (
     # PUC de fato precisa: entrar na reunião (conta/convidado/telefone/somente
     # exibição), áudio e câmera, e a senha da conta corporativa. Artigo novo
     # entra aqui depois de conferido; seed removida some do índice no próximo
-    # `--prune`. `web_fallback` ao vivo continua cobrindo o que não está nas
-    # seeds. Confira as URLs com: `python -m scripts.crawl --host support.microsoft.com --dry-run`.
+    # `--prune`. Confira as URLs com: `python -m scripts.crawl --host support.microsoft.com --dry-run`.
     FonteWeb(
         host="support.microsoft.com",
         path_prefixes=(
@@ -303,9 +300,6 @@ ENCAMINHAMENTOS: tuple[CategoriaEncaminhada, ...] = (
     # científica" foi encaminhada para a cobrança em 1.3ms, sem tocar no RAG
     # (ver eval/analise-telemetria-2026-08-26.md §5).
     #
-    # As exceções valem também para a busca externa: `web_fallback` consulta a
-    # mesma `classificar`, então uma pergunta de IC passa a poder ser
-    # pesquisada nos domínios oficiais em vez de morrer aqui.
     CategoriaEncaminhada(
         assunto="financeiro",
         resposta=_CONTATO.format(email="dcr@puc-campinas.edu.br"),
@@ -438,8 +432,7 @@ class Settings(BaseSettings):
     #
     # e5-base e não BGE-M3 (a primeira escolha) por causa do hardware: sem GPU,
     # os 568M de parâmetros do BGE-M3 levaram >23min só na primeira metade da
-    # ingestão, e o mesmo custo se paga em CADA pergunta (`embed_query`) e em
-    # cada snippet do fallback web. Os 8192 tokens dele eram 32x de folga sobre
+    # ingestão, e o mesmo custo se paga em CADA pergunta (`embed_query`). Os 8192 tokens dele eram 32x de folga sobre
     # o chunk máximo real (254): 512 cobre tudo com margem de 2x.
     #
     # O máximo de 254 tokens é bem menor que os 1000 CARACTERES do chunk_size
@@ -495,11 +488,10 @@ class Settings(BaseSettings):
     # 0 desliga. Só afeta a ingestão; não reindexa o que já está no banco.
     ingest_dedup_similaridade: float = 0.9
 
-    # Teto de caracteres POR fonte de contexto (chunk da base ou snippet da web)
+    # Teto de caracteres POR fonte de contexto (chunk da base)
     # ao montar o prompt — ver `responder._format_context`. Guarda contra o caso
     # documentado em `embedding_model` acima (o `PyPDFLoader` entrega uma página
-    # inteira como um "chunk", e uma página densa passa de 8 mil caracteres) e
-    # contra um `body` gigante devolvido pela busca web: cinco desses no mesmo
+    # inteira como um "chunk", e uma página densa passa de 8 mil caracteres): cinco desses no mesmo
     # prompt já estouraram o limite de tokens por requisição de provider de tier
     # gratuito (HTTP 413 `request_too_large` — ver `providers/base.py` e
     # eval/analise-telemetria-2026-08-27.md §10). 6000 ≈ 1500 tokens; o chunk
@@ -608,46 +600,10 @@ class Settings(BaseSettings):
     # `triagem_enabled`: desarmar rápido um padrão mal calibrado sem deploy.
     guardrail_enabled: bool = True
 
-    # --- Fallback de busca externa (ver app/agent/web_fallback.py) ---
-    # Kill switch: com False, o guardrail volta a se comportar como antes
-    # (responde "não encontrei na base" sem chamar nada externo nem o LLM).
-    web_fallback_enabled: bool = True
-    web_search_region: str = "br-pt"
-    # Backends do `ddgs`, tentados na ordem. O default da lib é "auto", que
-    # espalha a pergunta do aluno por Yahoo, Startpage, Wikipedia, Grokipedia e
-    # outros — fan-out desnecessário e lento (medido: ~57s no pior caso).
-    #
-    # "duckduckgo" sozinho não é opção hoje: em teste real ele responde "No
-    # results found" depois de ~25s de retry (bloqueia cliente raspador com
-    # frequência), e o Brave sozinho começa a devolver 429 depois de poucas
-    # buscas seguidas. Os demais entram só como reserva, em ordem, quando o
-    # anterior falha — não é fan-out: o primeiro que responder encerra.
-    #
-    # Trocar de buscador não afeta a garantia de restrição: a allowlist é
-    # aplicada sobre a URL devolvida, seja qual for a origem do resultado.
-    # (Wikipedia e Grokipedia ficam de fora: nunca servem a allowlist.)
-    web_search_backend: str = "duckduckgo,brave,mojeek,startpage,yahoo"
-    # Resultados pedidos por fonte da allowlist.
-    web_search_max_results: int = 4
-    # Orçamento por rodada de busca, em segundos. Estourou, usa o que já chegou.
-    # Pergunta com assunto cuja primeira rodada (fontes daquele assunto) não
-    # acha nada paga até 2x isso: `buscar_na_web` tenta de novo com a allowlist
-    # inteira antes de desistir (ver app/agent/web_fallback.py).
-    web_search_timeout: float = 8.0
-    # Similaridade mínima (embeddings locais) entre pergunta e snippet para o
-    # resultado chegar ao LLM. Espelha `relevance_threshold`, mas em escala
-    # própria: snippet de web é curto e pontua mais baixo que um chunk da base.
-    # Calibrado em busca real: acertos ficaram em 0.52-0.65 e o melhor
-    # falso-positivo de uma pergunta fora de escopo ("receita de bolo" casando
-    # com um curso de gastronomia) ficou em 0.37 — 0.45 separa os dois grupos.
-    web_relevance_threshold: float = 0.45
-    # Quantos resultados no máximo entram no prompt.
-    web_max_chunks: int = 4
-
     # --- Borda HTTP: autenticação (T2.1) ---
     # Kill switch para desenvolvimento local. Em produção fica `true`: cada
-    # `/ask` que não bate cache é uma chamada paga ao Gemini mais até 5 buscas
-    # web, então o endpoint aberto é um proxy grátis para a cota da instituição.
+    # `/ask` que não bate cache é uma chamada paga ao Gemini, então o endpoint
+    # aberto é um proxy grátis para a cota da instituição.
     api_auth_enabled: bool = True
     # Uma chave POR INTEGRAÇÃO, no formato `nome:chave,outro:chave`. O nome vai
     # para a telemetria (`canal`), que é o que permite atribuir custo por canal
@@ -662,8 +618,7 @@ class Settings(BaseSettings):
     cors_origins: str = ""
 
     # --- Borda HTTP: rate limit (T2.3) ---
-    # Janela deslizante de 60s por consumidor. Protege a cota do Gemini e evita
-    # que o buscador externo comece a devolver 429 (ver web_search_backend).
+    # Janela deslizante de 60s por consumidor. Protege a cota do Gemini.
     rate_limit_por_minuto: int = 20
     # Teto do processo inteiro, por dia (UTC). É o limite de custo: mesmo com
     # várias integrações bem-comportadas, a soma não passa disto.

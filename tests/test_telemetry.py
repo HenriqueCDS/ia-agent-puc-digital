@@ -42,16 +42,6 @@ def _chunk(score=0.95, chunk_id="c1", **meta):
     )
 
 
-def _chunk_web(url="https://community.instructure.com/en/kb/articles/661210-submit"):
-    """Resultado de busca externa: a citacao e a propria URL (ver web_fallback)."""
-    return RetrievedChunk(
-        document=Document(
-            id=url, page_content="Submit an assignment", metadata={"source_name": url}
-        ),
-        score=0.6,
-    )
-
-
 class _Registros:
     """Lê as linhas capturadas na hora do assert, não na criação da fixture."""
 
@@ -160,62 +150,28 @@ def test_cache_hit_registra_resposta_sem_token_nem_chamada(monkeypatch, registro
     assert reg["ms_llm"] is None
 
 
-def test_caminho_da_web_registra_origem_e_latencia_da_busca(monkeypatch, registros):
-    monkeypatch.setattr(responder.settings, "web_fallback_enabled", True)
-    monkeypatch.setattr(responder, "retrieve", lambda q: [])
-    monkeypatch.setattr(
-        responder,
-        "buscar_na_web",
-        lambda q: [
-            RetrievedChunk(
-                document=Document(page_content="x", metadata={"source_name": "https://p"}),
-                score=0.6,
-            )
-        ],
+def test_base_insuficiente_registra_o_veto(monkeypatch, registros):
+    """A base achou chunk acima do limiar, mas o LLM decide que ele não cobre a
+    pergunta: encaminha para a secretaria e a linha registra o veto."""
+    monkeypatch.setattr(responder, "retrieve", lambda q: [_chunk()])
+
+    llm = FakeLLM()
+    llm.invoke = lambda mensagens: AIMessage(
+        content=f"{CONTEXTO_INSUFICIENTE}\n{MARCADOR_TOPICO} topico base",
+        usage_metadata={"input_tokens": 50, "output_tokens": 5, "total_tokens": 55},
     )
 
-    responder.answer(Query(text=PERGUNTA), llm=FakeLLM())
+    resultado = responder.answer(Query(text=PERGUNTA), llm=llm)
 
-    (reg,) = registros
-    assert reg["origem"] == "web"
-    assert reg["n_chunks"] == 0  # a base não tinha nada: é o sinal de documento faltando
-    assert reg["ms_web"] is not None
-    assert reg["web_insuficiente"] is None
-
-
-def test_base_insuficiente_aciona_a_busca_externa_e_registra_o_veto(monkeypatch, registros):
-    """A base achou chunk acima do limiar, mas o LLM decide que ele não cobre a
-    pergunta: o roteador tenta a web antes da secretaria (ver responder._tentar_base)."""
-    monkeypatch.setattr(responder.settings, "web_fallback_enabled", True)
-    monkeypatch.setattr(responder, "retrieve", lambda q: [_chunk()])
-    monkeypatch.setattr(responder, "buscar_na_web", lambda q: [_chunk_web()])
-
-    class LLMBaseInsuficienteDepoisWeb:
-        def __init__(self):
-            self.chamadas = 0
-
-        def invoke(self, mensagens):
-            self.chamadas += 1
-            if self.chamadas == 1:
-                return AIMessage(
-                    content=f"{CONTEXTO_INSUFICIENTE}\n{MARCADOR_TOPICO} topico base",
-                    usage_metadata={"input_tokens": 50, "output_tokens": 5, "total_tokens": 55},
-                )
-            return AIMessage(
-                content=f"Resposta da web.\n{MARCADOR_TOPICO} topico web",
-                usage_metadata={"input_tokens": 80, "output_tokens": 20, "total_tokens": 100},
-            )
-
-    resultado = responder.answer(Query(text=PERGUNTA), llm=LLMBaseInsuficienteDepoisWeb())
-
-    assert resultado.text == "Resposta da web."
-    assert resultado.origem == "web"
+    assert resultado.text == SEM_CONTEXTO
+    assert resultado.origem == "nenhuma"
     (reg,) = registros
     assert reg["base_insuficiente"] is True
-    assert reg["web_insuficiente"] is None  # a web respondeu; só a base vetou
+    assert reg["web_insuficiente"] is None  # legado: busca ao vivo removida
+    assert reg["ms_web"] is None
     assert reg["n_chunks"] == 1  # a base tinha chunk, só não respondia
-    assert reg["topico"] == "topico web"  # tópico da resposta que de fato saiu
-    assert (reg["input_tokens"], reg["output_tokens"]) == (130, 25)  # soma das 2 chamadas
+    assert reg["topico"] == "topico base"
+    assert (reg["input_tokens"], reg["output_tokens"]) == (50, 5)
     assert reg["ms_llm"] is not None
 
 
@@ -275,29 +231,7 @@ def test_chunk_recuperado_com_padrao_de_abuso_registra_contexto_suspeito(monkeyp
     assert reg["contexto_suspeito"] is True
 
 
-def test_recusa_em_prosa_da_web_registra_web_insuficiente(monkeypatch, registros):
-    """VET-1: o modelo recusa em prosa ("não há informações... nos trechos"),
-    sem marcador. Antes saía como `origem="web"` com `web_insuficiente=null` e a
-    rodada contava sucesso; agora `eh_insuficiente` pega a prosa → SEM_CONTEXTO
-    e a linha fica com `web_insuficiente=True`."""
-    monkeypatch.setattr(responder.settings, "web_fallback_enabled", True)
-    monkeypatch.setattr(responder, "retrieve", lambda q: [])
-    monkeypatch.setattr(responder, "buscar_na_web", lambda q: [_chunk_web()])
-
-    prosa = (
-        f"Infelizmente, não há informações específicas sobre isso nos trechos "
-        f"fornecidos.\n{MARCADOR_TOPICO} pergunta fora da base"
-    )
-    resultado = responder.answer(Query(text=PERGUNTA), llm=FakeLLM(resposta=prosa))
-
-    assert resultado.text == SEM_CONTEXTO
-    assert resultado.origem == "nenhuma"
-    (reg,) = registros
-    assert reg["web_insuficiente"] is True
-
-
 def test_encaminhamento_para_a_secretaria_registra_origem_nenhuma(monkeypatch, registros):
-    monkeypatch.setattr(responder.settings, "web_fallback_enabled", False)
     monkeypatch.setattr(responder, "retrieve", lambda q: [])
 
     responder.answer(Query(text=PERGUNTA), llm=FakeLLM())
@@ -466,12 +400,10 @@ def test_resposta_sem_marcador_segue_normal(monkeypatch, registros):
     assert list(registros)[0]["topico"] is None
 
 
-def test_marcador_no_fim_nao_quebra_o_veto_da_busca_externa(monkeypatch, registros):
+def test_marcador_no_fim_nao_quebra_o_veto_de_contexto(monkeypatch, registros):
     """Regressão: o veto testa o INÍCIO da string. Marcador no começo o mataria
     em silêncio, deixando trecho ruim chegar ao aluno."""
-    monkeypatch.setattr(responder.settings, "web_fallback_enabled", True)
-    monkeypatch.setattr(responder, "retrieve", lambda q: [])
-    monkeypatch.setattr(responder, "buscar_na_web", lambda q: [_chunk_web()])
+    monkeypatch.setattr(responder, "retrieve", lambda q: [_chunk()])
     llm = FakeLLM(resposta=f"{CONTEXTO_INSUFICIENTE}\n{MARCADOR_TOPICO} receita de bolo")
 
     resultado = responder.answer(Query(text=PERGUNTA), llm=llm)
@@ -479,7 +411,7 @@ def test_marcador_no_fim_nao_quebra_o_veto_da_busca_externa(monkeypatch, registr
     assert resultado.text == SEM_CONTEXTO
     assert resultado.origem == "nenhuma"
     (reg,) = registros
-    assert reg["web_insuficiente"] is True
+    assert reg["base_insuficiente"] is True
     assert reg["topico"] == "receita de bolo"
 
 
@@ -522,24 +454,11 @@ def test_assunto_nulo_vem_da_metadata_do_chunk(monkeypatch, registros):
     assert (reg["assunto"], reg["assunto_origem"]) == ("canvas", "metadata")
 
 
-def test_assunto_do_caminho_web_vem_da_allowlist(monkeypatch, registros):
-    """A URL ja foi validada contra a allowlist; cada FonteWeb declara o assunto."""
-    monkeypatch.setattr(responder.settings, "web_fallback_enabled", True)
-    monkeypatch.setattr(responder, "retrieve", lambda q: [])
-    monkeypatch.setattr(responder, "buscar_na_web", lambda q: [_chunk_web()])
-
-    responder.answer(Query(text=PERGUNTA), llm=_fake_llm_com_topico())
-
-    (reg,) = registros
-    assert (reg["assunto"], reg["assunto_origem"]) == ("canvas", "allowlist")
-
-
 def test_assunto_sensivel_e_rotulado_sem_chamar_nada(monkeypatch, registros):
     """Assunto sensível sai rotulado e de graça — agora pela triagem, que roda
     antes do retrieval e encaminha para o departamento certo (ver
     app/agent/triagem.py). Antes da triagem este caso saía como
     `origem="nenhuma"` e rótulo `"blocklist"`, depois de tentar o RAG."""
-    monkeypatch.setattr(responder.settings, "web_fallback_enabled", False)
     monkeypatch.setattr(responder, "retrieve", lambda q: [])
 
     responder.answer(Query(text="meu boleto da mensalidade nao chegou"), llm=FakeLLM())
@@ -552,7 +471,6 @@ def test_assunto_sensivel_e_rotulado_sem_chamar_nada(monkeypatch, registros):
 
 
 def test_pergunta_fora_de_escopo_fica_sem_assunto(monkeypatch, registros):
-    monkeypatch.setattr(responder.settings, "web_fallback_enabled", False)
     monkeypatch.setattr(responder, "retrieve", lambda q: [])
 
     responder.answer(Query(text="qual a capital da mongolia?"), llm=FakeLLM())
